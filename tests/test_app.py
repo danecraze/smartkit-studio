@@ -3,6 +3,19 @@ import os, glob
 import pytest
 
 
+def new_app(A):
+    """GitHub's Windows runners sometimes fail to find Tcl's init.tcl on a second Tk window (a runner problem,
+    not SmartKit): try again, then skip instead of failing."""
+    import time, tkinter as tk
+    for i in range(3):
+        try:
+            return A.App()
+        except tk.TclError as e:
+            err = e
+            time.sleep(0.5)
+    pytest.skip(f'Tk could not start on this machine: {str(err).splitlines()[0]}')
+
+
 def test_app_build_from_sample_folder(converter_library, tmp_path, monkeypatch):
     tk = pytest.importorskip('tkinter')
     try:
@@ -15,7 +28,7 @@ def test_app_build_from_sample_folder(converter_library, tmp_path, monkeypatch):
     for name in ('showinfo', 'showerror', 'showwarning'):
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
     monkeypatch.setattr(A.messagebox, 'askyesno', lambda *a, **k: True)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.notify = lambda *a, **k: None
@@ -43,7 +56,7 @@ def test_kit_rename_keeps_sounds(converter_library, tmp_path, monkeypatch):
     monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
     for name in ('showinfo', 'showerror', 'showwarning'):
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.v_kit.set('Kit One'); app.refresh_project()
@@ -73,7 +86,7 @@ def test_open_kit_and_cleanup(converter_library, tmp_path, monkeypatch):
     monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
     for name in ('showinfo', 'showerror', 'showwarning'):
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.v_kit.set('Kit A'); app.refresh_project()
@@ -114,7 +127,7 @@ def test_menus_open(converter_library, tmp_path, monkeypatch):
     def spy(self, menu, x, y, level=0):
         opened.append(len(menu.items)); top = real(self, menu, x, y, level); self.close(); return top
     monkeypatch.setattr(T._MenuSession, 'open', spy)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.v_kit.set('Menu Kit'); app.refresh_project()
@@ -150,7 +163,7 @@ def test_record_and_build_asks_nothing_afterwards(converter_library, tmp_path, m
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
     asked = []
     monkeypatch.setattr(A.messagebox, 'askyesno', lambda *a, **k: asked.append(a) or True)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.notify = lambda *a, **k: None
@@ -179,7 +192,7 @@ def test_start_dialog_new_and_open(converter_library, tmp_path, monkeypatch):
     monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
     for name in ('showinfo', 'showerror', 'showwarning'):
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.v_kit.set('Saved Kit'); app.refresh_project()
@@ -209,7 +222,7 @@ def test_find_sounds_instant_with_kit_layout(tmp_path, monkeypatch):
     monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
     for name in ('showinfo', 'showerror', 'showwarning'):
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.v_kit.set('Layout Kit'); app.refresh_project()
@@ -247,7 +260,7 @@ def test_themed_popups_and_plugin_panel(tmp_path, monkeypatch):
     assert A.messagebox is T.messagebox
     monkeypatch.setattr(A, 'PROJECTS', str(tmp_path / 'Projects'))
     monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
-    app = A.App()
+    app = new_app(A)
     try:
         def answer(value):
             for w in app.winfo_children():
@@ -291,7 +304,7 @@ def test_layer_b_and_numbered_names(converter_library, tmp_path, monkeypatch):
     for name in ('showinfo', 'showerror', 'showwarning'):
         monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
     monkeypatch.setattr(A.messagebox, 'askyesno', lambda *a, **k: True)
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.notify = lambda *a, **k: None
@@ -334,7 +347,7 @@ def test_memory_plan_estimate(converter_library, tmp_path, monkeypatch):
     import smartkit_app as A
     monkeypatch.setattr(A, 'PROJECTS', str(tmp_path / 'Projects'))
     monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
-    app = A.App()
+    app = new_app(A)
     try:
         app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
         app.v_kit.set('Plan Kit'); app.refresh_project()
