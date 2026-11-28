@@ -322,3 +322,39 @@ def test_layer_b_and_numbered_names(converter_library, tmp_path, monkeypatch):
         assert back and back[0]['sfx'] == 'TOMHD' and back[0]['num'] == 2
     finally:
         app.destroy()
+
+
+def test_memory_plan_estimate(converter_library, tmp_path, monkeypatch):
+    """Settings tab: 'Estimate samples per instrument' fills the table without writing anything."""
+    tk = pytest.importorskip('tkinter')
+    try:
+        r = tk.Tk(); r.destroy()
+    except tk.TclError:
+        pytest.skip('no display')
+    import smartkit_app as A
+    monkeypatch.setattr(A, 'PROJECTS', str(tmp_path / 'Projects'))
+    monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
+    app = A.App()
+    try:
+        app.run_bg = lambda fn, done=None, text='': (lambda res: done(res) if done else None)(fn())
+        app.v_kit.set('Plan Kit'); app.refresh_project()
+        out = str(tmp_path / 'card'); app.v_out.set(out)
+        app.add_source([converter_library], 'folder')
+        assert app.v_vstep.get() == '1' and app.v_reps.get() == '1'
+        app.do_build(plan_only=True)
+        rows = [app.plan_tree.item(i, 'values') for i in app.plan_tree.get_children()]
+        assert len(rows) >= 5 and all(int(v[4]) >= 1 for v in rows)
+        assert 'MB of' in app.plan_info.get()
+        assert not os.path.exists(out)
+    finally:
+        app.destroy()
+
+
+def test_record_only_missing_velocities(tmp_path):
+    import host as H
+    d = tmp_path / 'rec'; d.mkdir()
+    for v in (127, 123):
+        (d / f'r1 v{v}.wav').write_bytes(b'x')
+    (d / 'r1 v1.silent').write_bytes(b'')
+    miss = H.missing_hits(str(d), [127, 125, 123, 1], 1)
+    assert miss == [(125, 1)]

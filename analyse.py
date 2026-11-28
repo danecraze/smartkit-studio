@@ -71,7 +71,7 @@ def split_hits(a, sr, gap_s=0.4, thresh_db=-60):
 
 
 class Hit:
-    __slots__ = ('src', 'vel', 'a', 'sr', 'peak', 'loud', 'onset', 'side', 'key', 'loud0', 'comp_gain_db')
+    __slots__ = ('src', 'vel', 'a', 'sr', 'peak', 'loud', 'onset', 'side', 'key', 'loud0', 'comp_gain_db', 'sid')
 
 
 def measure(a, sr, src='', vel=None):

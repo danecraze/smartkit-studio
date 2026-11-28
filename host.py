@@ -473,20 +473,36 @@ class DrumHost:
     def render_note(self, note, vels, reps, ring, folder, progress=None, cancel=None, done0=0, total=1):
         """Velocity ladder (loud -> soft) x repeats; one WAV per hit: '<folder>/r1 v127.wav'."""
         seconds = min(max(ring + 0.4, 0.8), 22.0)
+        os.makedirs(folder, exist_ok=True)
         max_pk, retried = None, 0
         k = 0
         for v in vels:
             for r in range(1, reps + 1):
                 if cancel and cancel(): raise Cancelled()
+                if recorded(folder, v, r):             # recorded before (e.g. with every 4th velocity): keep it
+                    continue
                 a, att = self.hit(note, v, seconds, expect_peak=max_pk)
                 retried += att
                 pk = float(np.abs(a).max())
                 if pk > 1e-5:
                     write_wav_float(os.path.join(folder, f'r{r} v{v}.wav'), a)
                     max_pk = pk if max_pk is None else max(max_pk, pk)
+                else:                                  # silent at this velocity: remember, don't try again
+                    open(os.path.join(folder, f'r{r} v{v}.silent'), 'w').close()
                 k += 1
                 if progress: progress(done0 + k, total, f'Note {note}: velocity {v}, take {r}')
         return retried
+
+
+def recorded(folder, v, r):
+    return any(os.path.exists(os.path.join(folder, f'r{r} v{v}{ext}')) for ext in ('.wav', '.silent'))
+
+
+def missing_hits(folder, vels, reps):
+    """(velocity, take) pairs not recorded yet in folder."""
+    if not os.path.isdir(folder):
+        return [(v, r) for v in vels for r in range(1, reps + 1)]
+    return [(v, r) for v in vels for r in range(1, reps + 1) if not recorded(folder, v, r)]
 
 
 TYPICAL_RING = {'kick': 1.5, 'snare': 2.0, 'rim': 1.0, 'tom': 3.0, 'hihat': 2.5, 'pedal': 1.0, 'crash': 8.0,

@@ -74,21 +74,40 @@ START: double-click "SmartKit Studio.bat"
                  one per kit, or shared "all KICKS" style folders.
                  Compressed sounds: some plugin kits are squashed by their mixer (compressor / limiter),
                  so above a certain velocity the hits stop getting louder while the tone still changes
-                 (e.g. a snare: loudness flat from velocity 51 to 127). SmartKit finds that point for
-                 every sound, keeps about a third of the velocity layers for the hard hits, maps the
-                 zones to the plugin's own velocities and (default) gives the hard hits back their
-                 loudness steps ("dB given back", 8 = the hardest hit is 8 dB louder than the knee).
+                 (e.g. a snare: loudness flat from velocity 51 to 127). Default Off: layers follow the
+                 loudness like any other sound (most even). The options keep about a third of the
+                 velocity layers for the hard hits, and can give them back loudness steps ("dB given
+                 back", 8 = the hardest hit is 8 dB louder than the knee).
+                 Plugins are recorded at every velocity, 1 take (127 hits per sound = every sample the
+                 plugin has). Round robins are the hits of the nearest velocities, as the plugin played
+                 them - only DIFFERENT samples: when the plugin plays the same sample at several
+                 velocities (only the level changes) SmartKit sees it is identical and does not use it
+                 as a round robin. Mono samples get the pad pan the plugin had (left stays left).
+                 Record adds only missing velocities to sounds recorded before.
+                 Memory plan – samples per instrument: press "Estimate samples per instrument" to see
+                 what the planner gives every instrument (layers, round robins, samples, MB, how many
+                 different samples the plugin really has) with the recordings so far, before building.
+                 Per type: snare most layers (up to 16 x 5), kick up to 8 x 4, toms up to 10 x 3,
+                 hi-hat 4-5 layers per pedal position, cymbals up to 6-7 layers with long tails
+                 (the last upgrades only make the cymbal tails longer, if memory is left).
                  Logged as "compressed - the loudness hardly rises above velocity N". Samples are named <code_instrument> [p<pedal>] v<velocity> r<take>,
                  e.g. HHBO1_14 Agop Trad Jazz p067 v100 r1.wav.
-                 Levels: keep the kit balance, or maximise every instrument (-1 dBFS each).
-                 Empty pad zones (crash bow, ride edge/bell, rims, kick 2) can play their partner.
-                 Hi-hat closed at 127 = factory pedal layout (…/67-90/91-126/127).
+                 Levels: keep the kit balance, or maximise every instrument (0 dBFS each, like the
+                 factory samples).
+                 Empty pad zones (crash bow, ride edge/bell, drum rims) can play their partner.
+                 Hi-hat closed at 127 = factory pedal layout (…/67-90/91-126/127). Every hi-hat gets at
+                 most 5 pedal positions (closed + 4 open, like the factory hats).
+                 Sample rate: 44.1 kHz (default, the plugin's own rate) or 48 kHz (like the factory).
+                 Stereo position: centred samples + the plugin's left/right on the pad pan (default),
+                 exactly as the plugin plays it, or centred (pan 0).
+                 Memory planner mode: Auto (SmartKit decides) or Semi-auto (you set velocity layers,
+                 round robins and tail dB per type; lowered by priority only if the kit does not fit).
                  Plugin start-up wait: SmartKit checks for sound itself, so 15 s is enough.
                  Velocities, takes, memory,
                  and the size of "Instrument only" sounds (0 = as big as the same kind in the kit).
                  Memory planner: per type a priority 0-10 (10 = gets memory first, 0 = always the
                  smallest setting) and mono / stereo if wide / stereo. "Defaults" resets them.
-                 How it works: every sound starts small (3 velocity layers, 1 take, short tails);
+                 How it works: every sound starts small (3 velocity layers, 2 takes, short tails);
                  upgrades (more layers, more takes, longer tails) go one at a time to the sound
                  where they add the most quality per MB x priority, until the memory is full.
 File menu        Open preset / Save preset (Ctrl+O / Ctrl+S), Save settings / Load settings
@@ -106,7 +125,7 @@ Kit (top right)  Everything belongs to the kit shown in the header (its project 
                  Projects\<kit>). Type a new name to rename the kit (sounds and recordings stay),
                  pick another kit from the list to open it, File → New kit for an empty one.
 Levels           Step 3. "Kit pads keep the plugin's mix": every instrument is at full level and
-                 the kit pads are turned down to the plugin's balance (loudest = Level 90, using
+                 the kit pads are turned down to the plugin's balance (loudest = Level 99, using
                  the Strike's Level curve measured on the module); the Level column on step 4 is
                  then only used for the instruments' own defaults.
 Clean up         File → Clean up this kit's project files (or Clean up… on step 5). Test the kit on
@@ -115,7 +134,8 @@ Clean up         File → Clean up this kit's project files (or Clean up… on s
                  Recycle Bin. The SD card, sample folders and presets are never touched.
 4 Strike settings  Per type of drum: level, pan, decay, pitch (semi/fine), filter cutoff,
                  velocity to level/decay/filter/pitch, velocity low/high, reverb send. Kit effects:
-                 kit level, reverb, compressor, EQ (FX1/FX2 off). Pads send the plugin's MIDI note.
+                 kit level, reverb, compressor, EQ (FX1/FX2 off). The EQ/Comp column chooses
+                 which types (kick, snare, toms …) go through the compressor and EQ. Pads send the plugin's MIDI note.
 5 Record & build Record + build does both; or Record (plugin sounds only), then Build kit (output
                  folder or the SD card).
                  Everything in the log is also saved to Projects\<kit>\log.txt.

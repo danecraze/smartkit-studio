@@ -77,14 +77,26 @@ def test_mix_levels_on_pads(converter_library, tmp_path):
     SK.build_kit(artics, pads, opts(out, levels='mix', level_curve=curve), log=lambda *a: None)
     kit = SF.read_skt(open(glob.glob(os.path.join(out, 'Kits', '*.skt'))[0], 'rb').read())
     lv = {pid: d[6] for pid, (ia, ib, d) in kit['pads'].items() if ia != 0xFFFF}
-    assert max(lv.values()) == 90
+    assert max(lv.values()) == 99
     assert lv['C1E'] < lv['S1H']
     pk = {pid: max(h.peak for h in a.hits) for pid, a in pads.items()}
     for pid in pk:                                                  # each pad turned down by its distance to the loudest
         want = 20 * np.log10(pk[pid] / max(pk.values()))
-        got = levelcal.db_for_level(curve, lv[pid]) - levelcal.db_for_level(curve, 90)
+        got = levelcal.db_for_level(curve, lv[pid]) - levelcal.db_for_level(curve, 99)
         assert abs(got - want) < 0.5, (pid, lv[pid], want)
     assert levelcal.level_for_db(curve, -3.6) == 90 and levelcal.level_for_db(None, 0) == 99
+    import wave                                                     # loudest hit of every instrument at 0 dBFS
+    for f in glob.glob(os.path.join(out, 'Samples', '**', '*.wav'), recursive=True):
+        with wave.open(f) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), '<i2')
+        assert np.abs(x.astype(int)).max() <= 32767
+    tops = {}
+    for f in glob.glob(os.path.join(out, 'Samples', '**', '*.wav'), recursive=True):
+        with wave.open(f) as w:
+            x = np.abs(np.frombuffer(w.readframes(w.getnframes()), '<i2').astype(int)).max()
+        k = os.path.basename(f).split(' v')[0]
+        tops[k] = max(tops.get(k, 0), x)
+    assert tops and all(v >= 32700 for v in tops.values()), tops
 
 
 def test_compressed_sound_gets_hard_layers():
@@ -167,3 +179,156 @@ def test_level_analysis_and_builtin_curve(tmp_path):
         assert abs(curve[L] - true[L]) < 0.2, (L, curve[L], true[L])
     assert levelcal.level_for_db(None, -4.33) == 90 and levelcal.level_for_db(None, -19.87) == 50
     assert levelcal.level_for_db(None, 0) == 99 and levelcal.level_for_db(None, -60) == 1
+
+
+def test_round_robins_come_from_the_nearest_velocities_unchanged():
+    """Round robins of a layer: hits of the neighbouring velocities (not a repeat of the same velocity), played
+    exactly as the plugin played them."""
+    import types
+    import numpy as np
+    from plan import Artic
+    hits = []
+    for v in range(127, 0, -2):                                # 64 velocities, one take each
+        loud = -40 + v * 0.3
+        a = np.full((4410, 1), 10 ** (loud / 20), np.float32)
+        hits.append(types.SimpleNamespace(vel=v, loud=loud, peak=float(a.max()), a=a, sr=44100, side=0.0))
+    art = Artic('Snare SnareR', 'snare', hits)
+    layers = art.select(6, 3)
+    for g in layers:
+        vs = [h.vel for h in g]
+        assert len(set(vs)) == len(vs)                         # never the same velocity twice
+        assert max(vs) - min(vs) <= 6                          # neighbours of the layer's velocity
+    for grp in art.render(3):                                  # LADDER[3] = 6 layers, 2 round robins
+        for x, h in grp:                                       # played as recorded: no level matching
+            assert abs(float(np.abs(x).max()) - h.peak) < 1e-6
+
+
+def test_eq_comp_send_per_type(tmp_path):
+    """Pad byte 46 (EQ/Comp send, 1 = on like factory kits 001-022) is written from the per-type settings."""
+    import strikefmt as SF
+    tpl = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'template.skt'), 'rb').read()
+    skt = SF.write_skt_from_template(tpl, {'K1H': ':K/KICK.sin', 'S1H': ':K/SNARE.sin', 'C1E': ':K/CRASH.sin'},
+                                     pad_patch={'K1H': {46: 1}, 'S1H': {46: 1}, 'C1E': {46: 0}})
+    pads = SF.read_skt(skt)['pads']
+    assert pads['K1H'][2][46] == 1 and pads['S1H'][2][46] == 1 and pads['C1E'][2][46] == 0
+
+
+def test_layers_follow_plugin_velocities_and_48k(tmp_path):
+    """Plugin recordings: velocity layers spread along the plugin's velocity/loudness curve and each
+    zone plays the hit recorded at about that velocity – also for a squashed snare whose loudness is flat
+    from velocity 40 up. Samples are written at 48 kHz."""
+    import types, wave
+    from plan import Artic, velocity_ranges, LADDER
+    hits = []
+    for v in range(1, 128, 2):
+        loud = -40 + min(v, 41)                                   # flat above 41
+        a = np.full((4410, 1), 10 ** (loud / 20), np.float32)
+        hits.append(types.SimpleNamespace(vel=v, loud=loud, peak=float(a.max()), a=a, sr=44100, side=0.0))
+    art = Artic('Snare SnareR', 'snare', hits)
+    layers = art.select(7, 3)
+    heads = [g[0].vel for g in layers]
+    assert len(layers) == 7 and heads[-1] == 127 and heads[0] <= 3
+    assert sum(1 for v in heads if v >= 64) >= 2                  # layers also across the flat hard hits
+    ranges = velocity_ranges([[h for h in g] for g in layers], by_vel=True)
+    for (lo, hi), g in zip(ranges, layers):
+        assert all(lo - 12 <= h.vel <= hi + 12 for h in g)        # zone ~ where the hits were played
+    z75 = next(g for (lo, hi), g in zip(ranges, layers) if lo <= 75 <= hi)
+    assert z75[0].loud == hits[-1].loud                           # as loud as the plugin plays velocity 75
+    pytest.importorskip('scipy')
+    import plan
+    from plan import to_out_sr
+    assert plan.OUT_SR == 44100                                    # 0.21: 44.1 kHz by default, 48 kHz on request
+    try:
+        plan.OUT_SR = 48000
+        y, sr = to_out_sr(np.zeros((44100, 2), np.float32), 44100)
+    finally:
+        plan.OUT_SR = 44100
+    assert sr == 48000 and abs(len(y) - 48000) <= 1
+
+
+def test_round_robins_are_different_samples_and_type_ladders():
+    """0.20: a plugin that plays one sample over several velocities (only the level differs) – those count as
+    one sample and are never used as round robins of each other. Each type has its own memory ladder."""
+    import types
+    from plan import Artic, ROLE_LADDER, rung_score
+    rng = np.random.default_rng(1)
+    waves = [rng.standard_normal(256) for _ in range(12)]
+    hits = []
+    for v in range(1, 128, 2):
+        k = waves[(v // 11) % 12]                           # each sample covers ~6 velocities
+        k = k / np.linalg.norm(k)
+        a = np.full((4410, 1), 10 ** ((-40 + v / 4) / 20), np.float32)
+        hits.append(types.SimpleNamespace(vel=v, loud=-40 + v / 4, peak=float(a.max()), a=a, sr=44100,
+                                          side=0.0, key=k))
+    art = Artic('Snare SnareC', 'snare', hits)
+    assert art.distinct == 12
+    for g in art.select(6, 4):
+        assert len({h.sid for h in g}) == len(g)            # no fake round robin (same sample, other level)
+    assert ROLE_LADDER['hihat'] and max(r[0] for r in ROLE_LADDER['snare']) > max(r[0] for r in ROLE_LADDER['kick'])
+    assert max(r[1] for r in ROLE_LADDER['tom']) <= 3
+    assert all(4 <= r[0] <= 5 for r in ROLE_LADDER['hihat'])          # hi-hat: 4–5 layers per opening
+    for lad in ROLE_LADDER.values():                       # every rung sounds better than the one before
+        assert all(rung_score(b) > rung_score(a) for a, b in zip(lad, lad[1:]))
+
+
+def test_mono_samples_keep_plugin_pan():
+    import types
+    from smartkit import source_pan
+    x = np.zeros((4410, 2), np.float32); x[:, 0] = 0.2; x[:, 1] = 0.6       # right louder
+    h = types.SimpleNamespace(a=x, loud=-10.0)
+    assert source_pan([types.SimpleNamespace(channels=1, hits=[h])]) > 20
+    assert source_pan([types.SimpleNamespace(channels=2, hits=[h])]) == 0    # stereo sample keeps L/R itself
+
+
+def test_semi_auto_memory_reaches_the_users_settings():
+    from plan import manual_ladder, rung_score
+    lad = manual_ladder(8, 3, -78)
+    assert lad[-1] == (8, 3, -78) and len(lad) >= 3
+    assert all(rung_score(b) > rung_score(a) for a, b in zip(lad, lad[1:]))
+    assert manual_ladder(1, 1, -60)[-1] == (1, 1, -60)
+
+
+def test_semi_auto_build(converter_library, tmp_path):
+    """Semi-auto with enough memory: every instrument gets exactly the chosen layers / round robins / tail."""
+    snds = sources.scan_any(converter_library, log=lambda *a: None)
+    artics, pads = [], {}
+    for s in snds:
+        if s['sfx'] in ('KCKHD', 'SNRHD'):
+            hits = sources.load_hits(s['src'])
+            a = Artic(sources.sd3names.fit(s['base'], s['sfx']), '', hits)
+            a.role, a.n_raw, a.src_bytes = s['role'], len(hits), 1
+            artics.append(a); pads['K1H' if s['role'] == 'kick' else 'S1H'] = a
+    res = SK.build_kit(artics, pads, opts(str(tmp_path / 'c'), dry_run=True, memory_mode='semi',
+                                          manual={'kick': (2, 1, -60), 'snare': (3, 1, -66)}), log=lambda *a: None)
+    got = {p['role']: (p['layers'], p['rr'], p['tail_db']) for p in res['plan']}
+    assert got == {'kick': (2, 1, -60), 'snare': (3, 1, -66)}
+
+
+def test_hihat_five_pedal_positions():
+    """Closed + 5 openings → closed + 4 spread-out openings (factory hats have 5 positions)."""
+    import types
+    hits = [types.SimpleNamespace(vel=100, loud=-10, peak=0.5, a=np.zeros((10, 1), np.float32), sr=44100,
+                                  side=0.0, key=None)]
+    arts = [Artic('Hats Bow Closed', '', list(hits))] + [Artic(f'Hats Bow Open {i}', '', list(hits)) for i in range(1, 6)]
+    for a in arts:
+        a.role = 'hihat'
+    insts = SK.build_instruments(arts, {}, 127)
+    hat = insts[0]
+    assert len(hat['parts']) == 5
+    names = [a.name for a, *_ in hat['parts']]
+    assert 'Hats Bow Open 1' in names and 'Hats Bow Open 5' in names and 'Hats Bow Open 3' not in names
+    assert len(insts) == 1                                   # the dropped opening is not a separate instrument
+
+
+def test_stereo_position_modes():
+    import types
+    def art():
+        x = np.zeros((4410, 2), np.float32); x[:, 0] = 0.2; x[:, 1] = 0.6
+        h = types.SimpleNamespace(a=x, loud=-10.0, peak=0.6)
+        return types.SimpleNamespace(channels=2, hits=[h], max_peak=0.6)
+    a = art(); assert SK.place_stereo([a], 'plugin') == 0 and a.hits[0].a[0, 1] == np.float32(0.6)
+    a = art(); assert SK.place_stereo([a], 'centre') == 0
+    assert abs(a.hits[0].a[0, 0] - a.hits[0].a[0, 1]) < 1e-6          # sample centred
+    a = art(); assert SK.place_stereo([a], 'centre_pan') > 20          # …and the right goes on the pad pan
+    m = art(); m.channels = 1
+    assert SK.place_stereo([m], 'plugin') > 20 and SK.place_stereo([m], 'centre') == 0

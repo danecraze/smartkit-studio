@@ -1,3 +1,4 @@
 numpy>=1.24
 pedalboard>=0.9     # only needed to load drum plugins (VST3); sample sources work without it
+scipy  # 48 kHz resampling
 dawdreamer>=0.8  # second plugin player, for plugins that are silent in pedalboard (Steven Slate Drums 5)

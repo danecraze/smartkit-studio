@@ -25,9 +25,9 @@ if sys.platform == 'win32':                     # own taskbar entry (with SmartK
     except Exception:
         pass
 from analyse import load_articulation, dedupe, read_wav, measure, guess_role
-from plan import Artic, WEIGHT
+from plan import Artic, WEIGHT, MANUAL_DEFAULT
 
-VERSION = '0.16'
+VERSION = '0.21'
 PROJECTS = os.path.join(HERE, 'Projects')
 PRESETS = os.path.join(HERE, 'Presets')
 SETTINGS_DIR = os.path.join(HERE, 'Settings')
@@ -35,7 +35,7 @@ SETTINGS_FILE = os.path.join(HERE, 'studio_settings.json')
 ROLES = ['kick', 'snare', 'rim', 'tom', 'hihat', 'pedal', 'crash', 'ride', 'other']
 PADS = ['K1H', 'K2H', 'S1H', 'S1R', 'T1H', 'T1R', 'T2H', 'T2R', 'T3H', 'T3R', 'T4H', 'T4R',
         'C1B', 'C1E', 'C2B', 'C2E', 'C3B', 'C3E', 'R1B', 'R1E', 'R1D']
-PAD_NAMES = {'K1H': 'Kick', 'K2H': 'Kick 2', 'S1H': 'Snare head', 'S1R': 'Snare rim', 'T1H': 'Tom 1', 'T1R': 'Tom 1 rim',
+PAD_NAMES = {'K1H': 'Kick', 'K2H': 'Kick rim', 'S1H': 'Snare head', 'S1R': 'Snare rim', 'T1H': 'Tom 1', 'T1R': 'Tom 1 rim',
              'T2H': 'Tom 2', 'T2R': 'Tom 2 rim', 'T3H': 'Tom 3', 'T3R': 'Tom 3 rim', 'T4H': 'Tom 4', 'T4R': 'Tom 4 rim',
              'C1B': 'Crash 1 bow', 'C1E': 'Crash 1 edge', 'C2B': 'Crash 2 bow', 'C2E': 'Crash 2 edge',
              'C3B': 'Crash 3 bow', 'C3E': 'Crash 3 edge', 'R1B': 'Ride bow', 'R1E': 'Ride edge', 'R1D': 'Ride bell'}
@@ -57,25 +57,36 @@ def pad_label(p):
 def pads_text(pads):
     return ', '.join(pad_label(p) for p in pads)
 STEREO_MODES = ['mono', 'stereo if wide', 'stereo']
+STEREO_POS_MODES = ["Centred samples + the plugin's left/right on the pad pan (like Level for loudness)",
+                    'Exactly as the plugin plays it (stereo kept, mono samples panned like the plugin)',
+                    'Centred – samples in the middle, pads at pan 0']
+STEREO_POS_KEYS = {STEREO_POS_MODES[0]: 'centre_pan', STEREO_POS_MODES[1]: 'plugin', STEREO_POS_MODES[2]: 'centre'}
+SR_MODES = ["44.1 kHz (the plugin's own rate, ~8 % smaller)", '48 kHz (like the factory samples)']
+MEM_MODES = ['Auto – SmartKit works out the best use of the memory',
+             'Semi-auto – I choose layers, round robins and tails per type']
 DEFAULT_STEREO = {'crash': 'stereo if wide', 'ride': 'stereo if wide', 'hihat': 'stereo if wide'}
 TYPE_NAMES = {'kick': 'Kick', 'snare': 'Snare', 'rim': 'Rim / sidestick', 'tom': 'Toms', 'hihat': 'Hi-hat',
               'pedal': 'Hi-hat pedal', 'crash': 'Crash / china / splash', 'ride': 'Ride', 'other': 'Other'}
 MEMORY_HELP = (
     "How the memory is used: the Strike loads every sample of a kit into its 200 MB sample memory before the "
     "kit plays, so everything has to fit at once. SmartKit starts every sound at the smallest setting (3 velocity "
-    "layers, 1 take, short tails), then hands out upgrades one at a time: more velocity layers (smoother "
+    "layers, 2 takes, short tails), then hands out upgrades one at a time: more velocity layers (smoother "
     "dynamics), more takes per layer (round robin, less machine-gun) and longer tails (more natural decay). Each "
     "upgrade goes to the sound where it buys the most sound quality per MB, multiplied by that type's priority, "
     "until the memory is full.\n"
     "Priority: 10 = upgraded first, 5 = half as keen, 0 = always the smallest setting.  Stereo doubles a sound's "
-    "memory; 'stereo if wide' keeps stereo only when the recording really is wide (cymbals, overheads).")
+    "memory; 'stereo if wide' keeps stereo only when the recording really is wide (cymbals, overheads).\n"
+    "Semi-auto: you set velocity layers, round robins and tail (dB below the loudest hit: −60 short, −84 long) "
+    "per type – hi-hat layers are per pedal position. If it all fits, every type gets exactly that; if not, the "
+    "lowest priorities are lowered first (the memory plan shows what each instrument gets).")
 FOLDER_MODES = ['A folder per type: <kit> KICKS, <kit> SNARES …', 'One folder for the whole kit',
                 'Shared type folders: all KICKS, all SNARES …',
                 'Kit folder with type subfolders: <kit>\\CRASH, <kit>\\SNARE …']
 FOLDER_NESTED = FOLDER_MODES[3]
-COMP_MODES = ['More layers for the hard hits + restore loudness steps', 'More layers for the hard hits only', 'Off']
+COMP_MODES = ['Off – layers follow the loudness (even, consistent)', 'More layers for the hard hits only',
+              'More layers for the hard hits + restore loudness steps']
 AUDIO_DEFAULT, AUDIO_OFF = 'Windows default output', 'off (silent)'
-LEVEL_MODES = ['Keep the kit balance (one gain for all)', 'Maximise every instrument (each to -1 dBFS)',
+LEVEL_MODES = ['Keep the kit balance (one gain for all)', 'Maximise every instrument (each to 0 dBFS)',
                "Every instrument at full level, kit pads keep the plugin's mix"]
 
 # ---- Strike settings (tab 4): per type layer defaults, written into each instrument and the kit pads
@@ -96,13 +107,15 @@ LAYER_COLS = [('level', 'Level', 'level', 0, 99, 90), ('pan', 'Pan', 'pan', -50,
               ('vlevel', 'Vel→Level', 'vel_level', 0, 99, 0), ('vdecay', 'Vel→Decay', 'vel_decay', -99, 99, 0),
               ('vfilter', 'Vel→Filter', 'vel_filter', -99, 99, 0), ('vtune', 'Vel→Pitch', 'vel_tune', -99, 99, 0),
               ('vlo', 'Vel low', 'vel_lo', 0, 127, 0), ('vhi', 'Vel high', 'vel_hi', 127, 127, 127),
-              ('rev', 'Reverb send', 44, 0, 99, 0)]
-LAYER_COLS[-2] = ('vhi', 'Vel high', 'vel_hi', 0, 127, 127)
+              ('rev', 'Reverb send', 44, 0, 99, 0), ('fx', 'EQ/Comp', 46, 0, 1, 0)]
+LAYER_COLS[-3] = ('vhi', 'Vel high', 'vel_hi', 0, 127, 127)
 STRIKE_HELP = (
     "Written into every instrument (its defaults) and into the kit pads. Level, Decay (99 = full length), "
     "Semi/Fine (pitch), Cutoff (99 = filter open). Vel→Level 0 = the loudness changes come only from the "
     "recorded samples, as in the plugin (recommended); higher values make soft hits softer still. "
-    "Vel low/high limit the velocities a pad answers to. Reverb send uses the kit reverb below.")
+    "Vel low/high limit the velocities a pad answers to. Reverb send uses the kit reverb below. "
+    "EQ/Comp: the pads of that type go through the kit's EQ and compressor (set below) – e.g. kick and snare "
+    "compressed, cymbals left natural. The Strike has one EQ + compressor per kit; this chooses which pads use it.")
 # MIDI notes the module sends for the hi-hat (factory kits: bow 8, edge 7, pedal 22)
 HAT_NOTES = {'H1B': 8, 'H1E': 7, 'H1F': 22}
 
@@ -246,13 +259,19 @@ class App(tk.Tk):
     def save_settings(self):
         keys = ['plugin', 'kit', 'notes', 'vstep', 'reps', 'budget', 'curve', 'gain', 'hat', 'out',
                 'template', 'extra_mb', 'levels', 'fill_empty', 'loadwait', 'inst_only', 'folders',
-                'comp', 'comp_db']
+                'comp', 'comp_db', 'srate', 'stpos', 'memmode']
         d = {k: getattr(self, 'v_' + k).get() for k in keys if hasattr(self, 'v_' + k)}
         if hasattr(self, 'v_prio'):
             d['priority'] = {r: v.get() for r, v in self.v_prio.items()}
             d['stereo_by_type'] = {r: v.get() for r, v in self.v_ster.items()}
+            d['manual'] = {r: [v.get() for v in vs] for r, vs in self.v_manual.items()}
         d['load_seconds'] = self.st.get('load_seconds', 70)
         d['folders_v10'] = True
+        d['comp_v18'] = True
+        d['rec_v18'] = True
+        d['rec_v20'] = True
+        d['cout_v18'] = True
+        d['comp00_v18'] = True
         if hasattr(self, 'v_theme'): d['theme'] = self.v_theme.get()
         d['help'] = self.st.get('help', True)
         if hasattr(self, 'v_layer'):
@@ -297,6 +316,9 @@ class App(tk.Tk):
             if r in getattr(self, 'v_prio', {}): self.v_prio[r].set(v)
         for r, v in d.get('stereo_by_type', {}).items():
             if r in getattr(self, 'v_ster', {}): self.v_ster[r].set(v)
+        for r, vs in d.get('manual', {}).items():
+            if r in getattr(self, 'v_manual', {}):
+                for var, x in zip(self.v_manual[r], vs): var.set(x)
         for r, cols in d.get('layer', {}).items():
             for k, v in cols.items():
                 if r in getattr(self, 'v_layer', {}) and k in self.v_layer[r]: self.v_layer[r][k].set(v)
@@ -309,6 +331,12 @@ class App(tk.Tk):
         val = self.st.get(name, default)
         if name == 'folders' and val == FOLDER_MODES[0] and not self.st.get('folders_v10'):
             val = FOLDER_NESTED                  # v0.10: new default, <kit>\CRASH, <kit>\SNARE …
+        if name in ('vstep', 'reps') and not self.st.get('rec_v20'):
+            val = {'vstep': '1', 'reps': '1'}[name]  # v0.20: every velocity (all the plugin's samples), 1 take
+        if name == 'levels' and str(val).startswith('Maximise every instrument'):
+            val = LEVEL_MODES[1]                     # was '(each to -1 dBFS)'
+        if name == 'comp' and not self.st.get('comp_v18'):
+            val = COMP_MODES[0]                  # v0.18: off by default (extra hard-hit layers sounded uneven)
         v = tk.StringVar(value=val); setattr(self, 'v_' + name, v); return v
 
     def log(self, s):
@@ -1658,6 +1686,9 @@ class App(tk.Tk):
         first = lambda cond: next((r for r in rows if cond(r)), None)
         r = first(lambda r: r['role'] == 'kick' and has(r, 36)) or first(lambda r: r['role'] == 'kick')
         if r: put(r, 'K1H')
+        # Kick rim (K2H, the kick jack's ring): a second kick if the kit has one (GM 35)
+        k2 = first(lambda r: r['role'] == 'kick' and has(r, 35) and 'K1H' not in r['pads'])
+        if k2: put(k2, 'K2H')
         r = first(lambda r: r['role'] == 'snare' and has(r, 38)) or first(lambda r: r['role'] == 'snare')
         if r: put(r, 'S1H')
         r = first(lambda r: has(r, 40)) or first(lambda r: r['role'] == 'rim' and has(r, 37)) or first(lambda r: r['role'] == 'rim')
@@ -1699,6 +1730,15 @@ class App(tk.Tk):
             else:
                 slot = None
             if slot: put(r, slot)
+        # at most 5 pedal positions per hi-hat (closed + 4 open, like the factory hats): spread the openings
+        for surf in ('H1B', 'H1E'):
+            opens = sorted((int(p.rsplit(' ', 1)[1]), p, r) for r in rows if 'pads' in r.get('auto', [])
+                           for p in r['pads'] if p.startswith(surf + ' open'))
+            if len(opens) > 4:
+                keep = set(SK.spread_pick(len(opens), 4))
+                for i, (_, p, r) in enumerate(opens):
+                    if i not in keep:
+                        r['pads'] = [x for x in r['pads'] if x != p]
         if hasattr(self, 'tree'):
             self.fill_tree()
         self.save_map()
@@ -1747,17 +1787,19 @@ class App(tk.Tk):
         f = ttk.Frame(top); f.pack(side='top', anchor='w')
         self.memory_panel(top)
         rows = [
-            ('Record every Nth velocity (1 = all 127)', 'vstep', '4', None),
-            ('Takes per velocity (round robins)', 'reps', '2', None),
+            ('Record every Nth velocity (1 = every sample the plugin has, 2 = 64 velocities)', 'vstep', '1', None),
+            ('Takes per velocity', 'reps', '1', None),
             ('Sample memory to use (MB, max 200)', 'budget', '196', None),
             ('Velocity curve (1 = even steps, >1 = more soft layers)', 'curve', '1.0', None),
             ('Hi-hat closed at pedal value (127 = factory layout)', 'hat', '127', None),
+            ('Sample rate on the card', 'srate', SR_MODES[0], SR_MODES),
+            ('Stereo position', 'stpos', STEREO_POS_MODES[0], STEREO_POS_MODES),
             ("'Instrument only' sounds: max MB each (0 = same as the kit's)", 'extra_mb', '0', None),
             ('Levels', 'levels', LEVEL_MODES[0], LEVEL_MODES),
             ('Instrument folders on the card', 'folders', FOLDER_NESTED, FOLDER_MODES),
             ('Compressed sounds (loudness stops rising at hard hits)', 'comp', COMP_MODES[0], COMP_MODES),
             ('  dB of loudness given back to the hard hits', 'comp_db', '8', None),
-            ('Empty pad zones (crash bow, ride edge, rims, kick 2 …)', 'fill_empty',
+            ('Empty pad zones (crash bow, ride edge, drum rims …)', 'fill_empty',
              'play the partner zone', ['play the partner zone', 'stay silent']),
             ('Zone gain', 'gain', 'unity', ['unity', 'normalise']),
             ('Plugin start-up wait (s) – raise if a plugin loads without sound', 'loadwait', '3', None),
@@ -1772,7 +1814,8 @@ class App(tk.Tk):
             if key == 'audio_out':
                 self.v_audio_out = v
             if isinstance(kind, list):
-                ttk.Combobox(f, textvariable=v, values=kind, state='readonly', width=40).grid(row=i, column=1, sticky='w')
+                ttk.Combobox(f, textvariable=v, values=kind, state='readonly',
+                             width=max(40, min(72, max(len(x) for x in kind)))).grid(row=i, column=1, sticky='w')
             else:
                 ttk.Entry(f, textvariable=v, width=46 if kind else 10).grid(row=i, column=1, sticky='w')
             if kind in ('dir', 'file'):
@@ -1787,26 +1830,97 @@ class App(tk.Tk):
     def memory_panel(self, parent):
         mf = ttk.LabelFrame(parent, text='Memory planner – per type of drum')
         mf.pack(side='top', anchor='w', pady=(10, 0), fill='x')
-        ttk.Label(mf, text='type', style='Small.TLabel').grid(row=0, column=0, sticky='w', padx=6)
-        ttk.Label(mf, text='priority 0–10', style='Small.TLabel').grid(row=0, column=1, sticky='w', padx=6)
-        ttk.Label(mf, text='stereo', style='Small.TLabel').grid(row=0, column=2, sticky='w', padx=6)
+        mode = ttk.Frame(mf); mode.grid(row=0, column=0, columnspan=7, sticky='w', padx=6, pady=(4, 2))
+        ttk.Label(mode, text='Mode').pack(side='left')
+        self.v_memmode = self.var('memmode', MEM_MODES[0])
+        ttk.Combobox(mode, textvariable=self.v_memmode, values=MEM_MODES, state='readonly', width=58
+                     ).pack(side='left', padx=8)
+        heads = ['type', 'priority 0–10', 'stereo', 'velocity layers', 'round robins', 'tail dB']
+        for j, h in enumerate(heads):
+            ttk.Label(mf, text=h, style='Small.TLabel').grid(row=1, column=j, sticky='w', padx=6)
         prio, ster = self.st.get('priority', {}), self.st.get('stereo_by_type', {})
-        self.v_prio, self.v_ster = {}, {}
-        for i, r in enumerate(ROLES, 1):
+        man = self.st.get('manual', {})
+        self.v_prio, self.v_ster, self.v_manual, self.manual_widgets = {}, {}, {}, []
+        for i, r in enumerate(ROLES, 2):
             ttk.Label(mf, text=TYPE_NAMES[r]).grid(row=i, column=0, sticky='w', padx=6)
             self.v_prio[r] = tk.StringVar(value=prio.get(r, f'{WEIGHT.get(r, 0.4) * 10:g}'))
             ttk.Spinbox(mf, from_=0, to=10, increment=0.5, width=6, textvariable=self.v_prio[r]).grid(row=i, column=1, sticky='w', padx=6)
             self.v_ster[r] = tk.StringVar(value=ster.get(r, DEFAULT_STEREO.get(r, 'mono')))
             ttk.Combobox(mf, textvariable=self.v_ster[r], values=STEREO_MODES, state='readonly', width=14
                          ).grid(row=i, column=2, sticky='w', padx=6, pady=1)
-        ttk.Button(mf, text='Defaults', command=self.memory_defaults).grid(row=len(ROLES) + 1, column=0, sticky='w', padx=6, pady=4)
-        mf.columnconfigure(3, weight=1)
+            d = MANUAL_DEFAULT.get(r, MANUAL_DEFAULT['other'])
+            vals = man.get(r, [str(x) for x in d])
+            self.v_manual[r] = [tk.StringVar(value=str(x)) for x in vals]
+            for j, (lo, hi, inc) in enumerate(((1, 32, 1), (1, 8, 1), (-96, -48, 6))):
+                w = ttk.Spinbox(mf, from_=lo, to=hi, increment=inc, width=5, textvariable=self.v_manual[r][j])
+                w.grid(row=i, column=3 + j, sticky='w', padx=6)
+                self.manual_widgets.append(w)
+        ttk.Button(mf, text='Defaults', command=self.memory_defaults).grid(row=len(ROLES) + 2, column=0, sticky='w', padx=6, pady=4)
+        mf.columnconfigure(6, weight=1)
         T.WrapLabel(mf, text=MEMORY_HELP, style='Small.TLabel'
-                    ).grid(row=1, column=3, rowspan=len(ROLES) + 1, sticky='new', padx=(16, 6))
+                    ).grid(row=2, column=6, rowspan=len(ROLES) + 1, sticky='new', padx=(16, 6))
+
+        def mode_changed(*_):
+            st = 'normal' if self.semi_auto() else 'disabled'
+            for w in self.manual_widgets:
+                w.configure(state=st)
+        self.v_memmode.trace_add('write', mode_changed)
+        mode_changed()
+
+        # estimate: what the planner would give every instrument with the recordings made so far
+        pf = ttk.LabelFrame(parent, text='Memory plan – samples per instrument')
+        pf.pack(side='top', anchor='w', pady=(10, 0), fill='x')
+        bar = ttk.Frame(pf); bar.pack(fill='x', padx=6, pady=(4, 2))
+        ttk.Button(bar, text='Estimate samples per instrument', command=lambda: self.do_build(plan_only=True)
+                   ).pack(side='left')
+        self.plan_info = tk.StringVar(value='Uses the sounds recorded so far (and sample sounds) with the settings '
+                                            'on this page – nothing is written.')
+        ttk.Label(bar, textvariable=self.plan_info, style='Small.TLabel').pack(side='left', padx=10)
+        cols = ('name', 'type', 'layers', 'rr', 'samples', 'hits', 'mib', 'tail', 'ch')
+        heads = {'name': ('instrument', 260), 'type': ('type', 70), 'layers': ('velocity layers', 100),
+                 'rr': ('round robins', 105), 'samples': ('samples', 70), 'hits': ('different samples', 120),
+                 'mib': ('MB', 60), 'tail': ('tail cut', 70), 'ch': ('channels', 70)}
+        tv = self.plan_tree = ttk.Treeview(pf, columns=cols, show='headings', height=8)
+        for c in cols:
+            tv.heading(c, text=heads[c][0])
+            tv.column(c, width=heads[c][1], anchor='w' if c in ('name', 'type') else 'e', stretch=(c == 'name'))
+        tv.pack(fill='x', padx=6, pady=(2, 6))
+        T.column_lines(tv)
+
+    def show_plan(self, res):
+        tv = self.plan_tree
+        tv.delete(*tv.get_children())
+        plan = sorted(res['plan'], key=lambda p: (p['extra'], p['name']))
+        for p in plan:
+            tv.insert('', 'end', values=(p['name'] + ('  (instrument only)' if p['extra'] else ''), p['role'],
+                                         p['layers'], p['rr'], p['samples'], f"{p.get('distinct', p['hits'])} of {p['hits']}", f"{p['mib']:.1f}",
+                                         f"{p['tail_db']} dB", 'stereo' if p['stereo'] else 'mono'))
+        tv.configure(height=min(max(len(plan), 3), 18))
+        n = sum(p['samples'] for p in plan if not p['extra'])
+        self.plan_info.set(f"{len([p for p in plan if not p['extra']])} instruments, {n} samples, "
+                           f"{res['used_mib']} MB of {res['budget_mib']:g} MB.")
 
     def memory_defaults(self):
         for r in ROLES:
             self.v_prio[r].set(f'{WEIGHT.get(r, 0.4) * 10:g}'); self.v_ster[r].set(DEFAULT_STEREO.get(r, 'mono'))
+            for v, x in zip(self.v_manual[r], MANUAL_DEFAULT.get(r, MANUAL_DEFAULT['other'])):
+                v.set(str(x))
+
+    def semi_auto(self):
+        return hasattr(self, 'v_memmode') and self.v_memmode.get() == MEM_MODES[1]
+
+    def manual_settings(self):
+        out = {}
+        for r, vs in self.v_manual.items():
+            d = MANUAL_DEFAULT.get(r, MANUAL_DEFAULT['other'])
+            try:
+                nl = max(1, min(32, int(float(vs[0].get()))))
+                nr = max(1, min(8, int(float(vs[1].get()))))
+                tail = -max(40, min(120, abs(float(vs[2].get()))))
+                out[r] = (nl, nr, tail)
+            except Exception:
+                out[r] = d
+        return out
 
     def type_weight(self, role):
         try:
@@ -1844,9 +1958,14 @@ class App(tk.Tk):
         rows = self.used_rows()
         if not rows:
             self.estimate.set('Find the sounds and give them pads first (tab 2).'); return
-        sec, audio = H.estimate_seconds(rows, self.vels(), int(self.v_reps.get() or 2), self.host.speed or 10)
-        self.estimate.set(f'{len(rows)} sounds × {len(self.vels())} velocities × {self.v_reps.get()} takes = '
-                          f'{audio / 60:.0f} min of audio, about {max(1, sec / 60):.0f} min to record.')
+        vels, reps = self.vels(), int(self.v_reps.get() or 1)
+        sec, audio = H.estimate_seconds(rows, vels, reps, self.host.speed or 10)
+        plug = [r for r in rows if not r.get('src')]
+        have = sum(len(vels) * reps - len(H.missing_hits(self.render_dir(r), vels, reps)) for r in plug)
+        left = 1 - have / max(1, len(plug) * len(vels) * reps)
+        self.estimate.set(f'{len(rows)} sounds × {len(vels)} velocities × {reps} takes = '
+                          f'{audio / 60:.0f} min of audio, about {max(1, sec / 60):.0f} min to record'
+                          + (f' ({left:.0%} still to record: about {max(1, sec * left / 60):.0f} min).' if have else '.'))
 
     # ============================================================ tab 4: Strike settings
     def tab_strike(self, nb):
@@ -1865,7 +1984,10 @@ class App(tk.Tk):
             for j, (k, title, _kw, lo, hi, dflt) in enumerate(LAYER_COLS, 1):
                 v = tk.StringVar(value=saved.get(r, {}).get(k, str(dflt)))
                 self.v_layer[r][k] = v
-                ttk.Spinbox(lf, from_=lo, to=hi, width=4, textvariable=v).grid(row=i, column=j, padx=1, pady=1)
+                if k == 'fx':                                  # on / off
+                    ttk.Checkbutton(lf, variable=v, onvalue='1', offvalue='0').grid(row=i, column=j, padx=1, pady=1)
+                else:
+                    ttk.Spinbox(lf, from_=lo, to=hi, width=4, textvariable=v).grid(row=i, column=j, padx=1, pady=1)
         bb = ttk.Frame(lf); bb.grid(row=len(ROLES) + 1, column=0, columnspan=len(LAYER_COLS) + 1, sticky='w', pady=4)
         ttk.Button(bb, text='Defaults', command=self.strike_defaults).pack(side='left', padx=4)
         T.WrapLabel(lf, text=STRIKE_HELP, style='Small.TLabel'
@@ -1873,7 +1995,10 @@ class App(tk.Tk):
 
         ff = ttk.LabelFrame(t, text='Kit effects')
         ff.pack(fill='x', padx=12, pady=6)
-        fx = self.st.get('kitfx', {})
+        fx = dict(self.st.get('kitfx', {}))
+        if not self.st.get('comp00_v18'):
+            fx['cout'] = '0'                         # v0.18: compressor threshold 0, output 0 dB (no squashing)
+            fx['cthr'] = '0'
         self.v_fx = {}
 
         def fv(k, d):
@@ -1899,7 +2024,8 @@ class App(tk.Tk):
                     ttk.Combobox(ff, values=kind, textvariable=fv(k, d), state='readonly',
                                  width=10).grid(row=i, column=c, sticky='w')
                 c += 1
-        ttk.Label(ff, text='FX1 / FX2 (delays, chorus …) are switched off. MIDI notes sent by each pad = the '
+        ttk.Label(ff, text='Compressor and EQ act only on the types ticked under EQ/Comp above. '
+                           'FX1 / FX2 (delays, chorus …) are switched off. MIDI notes sent by each pad = the '
                            "plugin's note for the sound on it (hi-hat 8 / 7 / 22 like the factory kits).",
                   style='Small.TLabel').grid(row=len(rows), column=0, columnspan=12, sticky='w', padx=4, pady=4)
 
@@ -1990,28 +2116,36 @@ class App(tk.Tk):
                 return int(open(os.path.join(self.render_dir(r), '_note.txt')).read())
             except Exception:
                 return None
-        todo = [r for r in rows if redo or not os.path.isdir(self.render_dir(r)) or note_of(r) != int(r['note'])]
+        fresh = {r['key'] for r in rows if redo or not os.path.isdir(self.render_dir(r)) or note_of(r) != int(r['note'])}
+        # sounds recorded before keep their takes; only velocities / takes that are missing are recorded
+        need = {r['key']: (len(vels) * reps if r['key'] in fresh else len(H.missing_hits(self.render_dir(r), vels, reps)))
+                for r in rows}
+        todo = [r for r in rows if need[r['key']]]
         if not todo and then:                    # everything recorded already
             self.log('All plugin sounds are recorded already – building.')
             then(); return
-        total = max(1, len(todo) * len(vels) * reps)
+        if not todo:
+            messagebox.showinfo('SmartKit', 'Every sound is recorded already at these velocities and takes. '
+                                            '(To record them again, tick "re-record sounds already recorded".)'); return
+        total = max(1, sum(need[r['key']] for r in todo))
 
         def job():
             t0, done, retried = time.time(), 0, 0
-            self.log(f'Recording {len(todo)} sounds, {len(vels)} velocities × {reps} takes …')
+            self.log(f'Recording {len(todo)} sounds, {len(vels)} velocities × {reps} takes '
+                     f'({total} hits still missing) …')
             for r in todo:
                 folder = self.render_dir(r)
-                if os.path.isdir(folder):
+                if r['key'] in fresh and os.path.isdir(folder):
                     for f in os.listdir(folder):
                         os.remove(os.path.join(folder, f))
                 if not r.get('ring'):                   # not measured yet (kit layout read from the plugin)
                     if not self.measure_row(r):
-                        self.log(f"  {r['name']}: no sound from the plugin – skipped"); done += len(vels) * reps
+                        self.log(f"  {r['name']}: no sound from the plugin – skipped"); done += need[r['key']]
                         continue
                 retried += self.host.render_note(r['note'], vels, reps, r['ring'], folder, self.progress,
                                                  lambda: self.cancel_flag, done, total)
                 open(os.path.join(folder, '_note.txt'), 'w').write(str(int(r['note'])))
-                done += len(vels) * reps
+                done += need[r['key']]
                 el = time.time() - t0
                 self.log(f"  {r['name']}: done ({el / 60:.1f} min so far, about {el / done * (total - done) / 60:.0f} min left)")
             self.log(f'Recording finished in {(time.time() - t0) / 60:.1f} min ({retried} hits re-recorded '
@@ -2075,14 +2209,20 @@ class App(tk.Tk):
                 return False
         return True
 
-    def do_build(self, confirmed=False):
-        if not confirmed and not self.build_preflight():
+    def do_build(self, confirmed=False, plan_only=False):
+        if plan_only:
+            if self.busy:
+                messagebox.showinfo('SmartKit', 'Still busy – wait or press Stop.'); return
+            if not self.used_rows():
+                self.plan_info.set('Find the sounds and give them pads first (tab 2).'); return
+        elif not confirmed and not self.build_preflight():
             return
         rows = self.used_rows()
         out = self.v_out.get().strip() or os.path.join(self.project_dir(), 'output')
         kit = safe_name(self.v_kit.get())[:26]
         self.save_settings(); self.save_map()
-        self.log(f"\n===== Build {time.strftime('%Y-%m-%d %H:%M')} – SmartKit {VERSION} =====")
+        self.log(f"\n===== {'Memory plan' if plan_only else 'Build'} {time.strftime('%Y-%m-%d %H:%M')} – "
+                 f"SmartKit {VERSION} =====")
         opts = types.SimpleNamespace(out=out, kit=kit, budget=float(self.v_budget.get() or 196),
                                      template=self.v_template.get().strip() or None, curve=float(self.v_curve.get() or 1),
                                      vel_level=0, hat_closed_from=int(self.v_hat.get() or 127),
@@ -2093,9 +2233,13 @@ class App(tk.Tk):
                                      folders={FOLDER_MODES[0]: 'type', FOLDER_MODES[1]: 'kit',
                                               FOLDER_MODES[2]: 'shared', FOLDER_NESTED: 'nested',
                                               'Shared type folders: all KICKS, all SNARES … (like your SD card)': 'shared'}.get(self.v_folders.get(), 'nested'),
-                                     comp_db=0 if self.v_comp.get() == COMP_MODES[2] else float(self.v_comp_db.get() or 0),
-                                     comp_restore=self.v_comp.get() == COMP_MODES[0],
-                                     pad_notes=self.pad_notes(rows))
+                                     comp_db=0 if self.v_comp.get() not in COMP_MODES[1:] else float(self.v_comp_db.get() or 0),
+                                     comp_restore=self.v_comp.get() == COMP_MODES[2],
+                                     pad_notes=self.pad_notes(rows), dry_run=plan_only,
+                                     out_sr=48000 if self.v_srate.get().startswith('48') else 44100,
+                                     stereo_pos=STEREO_POS_KEYS.get(self.v_stpos.get(), 'centre_pan'),
+                                     memory_mode='semi' if self.semi_auto() else 'auto',
+                                     manual=self.manual_settings(), hat_positions=5)
         opts.layer_by_role, opts.pad_settings, opts.kit_fx = self.strike_options()
         weights = {r: self.type_weight(r) for r in ROLES}
         stereo = {r: self.v_ster[r].get() for r in ROLES}
@@ -2190,6 +2334,14 @@ class App(tk.Tk):
             return SK.build_kit(artics, pads, opts, log=self.log)
 
         def done(summary):
+            if plan_only:
+                if summary:
+                    self.show_plan(summary)
+                    self.status.set(f"Memory plan: {summary['used_mib']} MB of {summary['budget_mib']:g} MB")
+                else:
+                    self.plan_info.set('Nothing to plan yet: record the plugin sounds first (tab 5).')
+                    self.status.set('Memory plan: nothing recorded yet.')
+                return
             if summary:
                 self.log(f"\nDone: {summary['used_mib']} MB of {summary['budget_mib']} MB. Files are in {out}")
                 if summary.get('extras'):
@@ -2203,7 +2355,25 @@ class App(tk.Tk):
                                             f"{summary['budget_mib']} MB).\n\nFiles are in {out}" + tip)
             else:
                 self.status.set('Build stopped – see the log.')
-        self.run_bg(job, done, 'Building the kit …')
+        self.run_bg(job, done, 'Working out the memory plan …' if plan_only else 'Building the kit …')
+
+
+def ensure_scipy():
+    """Install scipy (resampling to 48 kHz) once in the background when it is missing."""
+    try:
+        import scipy.signal  # noqa: F401
+        return
+    except ImportError:
+        pass
+    import subprocess
+    py = sys.executable
+    if py.lower().endswith('pythonw.exe'):
+        py = py[:-len('pythonw.exe')] + 'python.exe'
+    try:
+        subprocess.call([py, '-m', 'pip', 'install', '--user', 'scipy'],
+                        creationflags=0x08000000 if sys.platform == 'win32' else 0)
+    except Exception:
+        pass
 
 
 if __name__ == '__main__':
@@ -2225,4 +2395,5 @@ if __name__ == '__main__':
         pass
     app = App()
     app.after(200, app.start_dialog)
+    threading.Thread(target=ensure_scipy, daemon=True).start()   # 48 kHz samples need scipy
     app.mainloop()

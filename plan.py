@@ -5,9 +5,55 @@ import numpy as np
 from strikefmt import sample_ram_bytes
 
 # Quality ladder: (velocity layers, round robins, tail cut-off in dB below the articulation's loudest peak)
-LADDER = [(3, 1, -48), (4, 1, -54), (6, 1, -54), (6, 2, -60), (8, 2, -60),
-          (10, 2, -66), (12, 3, -66), (16, 3, -72), (20, 4, -72), (24, 4, -78)]
-SCORE = [0, 3, 5, 7, 8.5, 9.5, 10.3, 11, 11.5, 11.8]
+# Rungs of the memory planner: (velocity layers, round robins, tail cut dB). Fewer layers than before (0.18):
+# factory kits use 3–7 velocity groups with 2–4 round robins and long tails; every layer gets round robins and
+# the tails get longer before more layers are added.
+LADDER = [(3, 1, -54), (4, 2, -60), (5, 2, -60), (6, 2, -66), (6, 3, -66), (7, 3, -72),
+          (8, 3, -72), (10, 3, -78), (12, 4, -78), (14, 4, -84)]
+SCORE = [0, 3, 5, 6.5, 7.8, 8.8, 9.6, 10.3, 10.9, 11.3]
+
+# Per type (0.20), after the factory PowerStation kit and the user's ear: the snare gets the most layers and
+# round robins, the kick fewer, toms fewer round robins than PowerStation, hi-hats 4–5 layers per opening,
+# cymbals few layers but long tails (the last rungs only make the tails longer, bought when memory is left).
+ROLE_LADDER = {
+    'snare': [(3, 2, -60), (4, 2, -66), (6, 3, -66), (8, 3, -72), (10, 4, -72), (12, 4, -78), (14, 5, -78),
+              (16, 5, -84)],
+    'kick':  [(3, 2, -60), (4, 2, -66), (5, 3, -66), (6, 3, -72), (7, 3, -78), (8, 4, -78), (8, 4, -84)],
+    'tom':   [(3, 2, -60), (4, 2, -66), (5, 2, -72), (6, 3, -72), (8, 3, -78), (10, 3, -84)],
+    'crash': [(3, 2, -60), (4, 2, -66), (4, 3, -72), (5, 3, -78), (6, 3, -84), (6, 3, -90), (6, 3, -96)],
+    'ride':  [(3, 2, -60), (4, 2, -66), (5, 3, -72), (6, 3, -78), (6, 3, -84), (7, 3, -90), (7, 3, -96)],
+    'hihat': [(4, 1, -54), (4, 2, -60), (4, 2, -66), (5, 2, -66), (5, 3, -72), (5, 3, -78)],  # 4–5 layers
+    'rim':   [(2, 2, -60), (3, 2, -66), (4, 3, -72), (6, 3, -72), (7, 4, -78)],
+    'pedal': [(2, 2, -60), (3, 2, -66), (4, 3, -72), (6, 3, -72), (8, 3, -78)],
+}
+
+
+def rung_score(rung):
+    """Sound quality of a (layers, round robins, tail) rung, for the planner's quality-per-MB choice."""
+    nl, nr, tail = rung
+    return 4.0 * math.log2(max(nl, 1)) + 2.5 * math.log2(max(nr, 1)) + (abs(tail) - 48) / 10.0
+OUT_SR = 44100      # sample rate written to the card (setting: 44.1 kHz = the plugin's own, or 48 kHz like the
+                    # factory samples; build_kit sets it). Other rates are resampled.
+
+# Semi-auto memory: per type the user's own (velocity layers, round robins, tail dB)
+MANUAL_DEFAULT = {'kick': (6, 3, -72), 'snare': (10, 4, -78), 'rim': (4, 3, -72), 'tom': (6, 3, -78),
+                  'hihat': (5, 3, -72), 'pedal': (4, 3, -72), 'crash': (5, 3, -84), 'ride': (6, 3, -84),
+                  'other': (4, 2, -66)}
+
+
+def manual_ladder(nl, nr, tail):
+    """Semi-auto: rungs that climb to exactly the user's (layers, round robins, tail). The planner reaches the
+    top when the kit fits; when memory is short the types with the lowest priority stay a rung or two lower."""
+    nl, nr, tail = max(1, int(nl)), max(1, int(nr)), -abs(float(tail))
+    out = []
+    for f in (0.3, 0.45, 0.6, 0.75, 0.9, 1.0):
+        r = (max(min(2, nl), round(nl * f)), max(1, round(nr * min(1.0, f + 0.2))),
+             round(-54 + (tail + 54) * f) if tail < -54 else tail)
+        if not out or rung_score(r) > rung_score(out[-1]):
+            out.append(r)
+    if out[-1] != (nl, nr, tail):
+        out.append((nl, nr, tail))
+    return out
 
 # How much each kind of drum matters when memory is short (higher = gets upgraded first)
 WEIGHT = {'snare': 1.0, 'hihat': 1.0, 'kick': 0.9, 'ride': 0.8, 'tom': 0.6, 'crash': 0.55,
@@ -16,6 +62,54 @@ WEIGHT = {'snare': 1.0, 'hihat': 1.0, 'kick': 0.9, 'ride': 0.8, 'tom': 0.6, 'cra
 FADE_MAX_S = 0.25
 MIN_STEP_DB = 1.5   # smallest loudness step worth a separate velocity layer
 TOP_SHARE = 0.35    # compressed sounds: share of the velocity layers kept for the hard hits
+RR_DB = 1.5         # round robins of sounds without velocities (sample sets): at most this much louder / softer
+
+
+def out_frames(n, sr):
+    """Frames of a sample once written at OUT_SR."""
+    return int(round(n * OUT_SR / sr)) if sr and sr != OUT_SR else n
+
+
+def to_out_sr(a, sr):
+    """Resample to OUT_SR (polyphase, scipy) – returns (audio, sr). Without scipy the sample stays as it is."""
+    if not sr or sr == OUT_SR:
+        return a, sr
+    try:
+        from scipy.signal import resample_poly
+    except ImportError:
+        try:                                    # installed while SmartKit was running (user site-packages)
+            import importlib, site
+            importlib.invalidate_caches(); site.addsitedir(site.getusersitepackages())
+            from scipy.signal import resample_poly
+        except Exception:
+            return a, sr
+    from math import gcd
+    g = gcd(int(OUT_SR), int(sr))
+    y = resample_poly(a, OUT_SR // g, int(sr) // g, axis=0)
+    return y.astype(np.float32), OUT_SR
+
+
+def sample_ids(hits, corr_min=0.9995):
+    """Give every hit a .sid: hits whose waveform is the same (only the level differs – the plugin played the
+    same sample louder or softer) share an id. Returns the number of distinct samples."""
+    reps = []
+    for h in hits:
+        k = getattr(h, 'key', None)
+        sid = None
+        if k is not None:
+            for j, r in enumerate(reps):
+                if len(r) == len(k) and float(np.dot(r, k)) > corr_min:
+                    sid = j; break
+            if sid is None:
+                reps.append(k); sid = len(reps) - 1
+        else:
+            sid = -1 - id(h) % 10**9
+        h.sid = sid
+    return len({h.sid for h in hits})
+
+
+def hs_vel(h):
+    return h.vel if h.vel is not None else 0
 
 
 def find_compression(hits, flat_db=2.0, min_span=20):
@@ -105,7 +199,13 @@ class Artic:
             self.channels = 2 if (src_ch == 2 and wide and stereo_ok and self.role in ('crash', 'ride', 'hihat')) else 1
         self.level = 0
         self._cache = {}
+        self.distinct = sample_ids(self.hits)       # plugins often play one sample over several velocities
         self._env, self._trim, self._cost = {}, {}, {}
+
+    @property
+    def ladder(self):
+        """The memory planner's rungs for this type of sound (semi-auto: the user's own per type)."""
+        return getattr(self, 'ladder_override', None) or ROLE_LADDER.get(self.role, LADDER)
 
     # -------- layer / round-robin selection
     def select(self, n_layers, n_rr):
@@ -116,26 +216,79 @@ class Artic:
         L = np.array([h.loud for h in hs])
         n_layers = max(1, min(n_layers, len(hs)))
         knee = getattr(self, 'knee', None)
-        if knee is not None and n_layers >= 3:
+        if all(h.vel is not None for h in hs) and knee is None and not getattr(self, 'by_loudness', False):
+            heads = self._heads_by_velocity(hs, L, n_layers)   # plugin recordings: follow its velocities
+        elif knee is not None and n_layers >= 3:
             heads = self._heads_compressed(hs, L, n_layers, knee)
         else:
             heads = self._heads(L, n_layers, range(len(hs)))
         heads.sort()
-        # 2) round robins: nearest unused hits within 1 dB of each head (same velocity first)
+        # 2) round robins: the hits of the nearest velocities (a slightly different stroke, like a drummer
+        #    never hits twice the same), played as the plugin played them – no level matching, so the
+        #    round robins keep the plugin's own small differences. A repeat of the same velocity only when
+        #    no other velocity is left. Sounds without known velocities: nearest loudness within RR_DB.
         used, layers = set(heads), []
         for hd in heads:
             group = [hd]
-            near = sorted((hs[i].vel != hs[hd].vel, abs(L[i] - L[hd]), i) for i in range(len(hs))
-                          if i not in used and abs(L[i] - L[hd]) <= 1.0)
-            for _, d, i in near[:max(0, n_rr - 1)]:
+            vh = hs[hd].vel
+
+            if vh is not None and all(h.vel is not None for h in hs):
+                hvs = [hs[x].vel for x in heads]           # only hits whose nearest layer is this one
+                near = sorted(((hs[i].vel == vh, abs(hs[i].vel - vh), hs[i].vel < vh), i)
+                              for i in range(len(hs)) if i not in used
+                              and abs(hs[i].vel - vh) <= min(abs(hs[i].vel - w) for w in hvs))
+            else:
+                near = sorted((abs(L[i] - L[hd]), i) for i in range(len(hs))
+                              if i not in used and abs(L[i] - L[hd]) <= RR_DB)
+            sids = {hs[hd].sid}
+            first = [i for _, i in near if hs[i].sid not in sids]    # other samples first (a real round robin)
+            pick = []
+            for i in first:
+                if hs[i].sid not in sids and len(pick) < n_rr - 1:
+                    pick.append(i); sids.add(hs[i].sid)
+            # (the same sample at another level is not a round robin: then the layer simply has fewer)
+            for i in pick:
                 group.append(i); used.add(i)
             layers.append([hs[i] for i in group])
-        if knee is not None and all(h.vel is not None for g in layers for h in g):
-            layers.sort(key=lambda g: np.mean([h.vel for h in g]))     # zones follow the plugin's velocities
+        if self.follows_velocity(layers):
+            layers.sort(key=lambda g: hs_vel(g[0]))                      # zones follow the plugin's velocities
         else:
             layers.sort(key=lambda g: np.mean([h.loud for h in g]))
         self._cache[key] = layers
         return layers
+
+    def follows_velocity(self, layers=None):
+        """Velocity zones follow the plugin's own velocities (all hits recorded at known velocities)."""
+        hs = self.hits
+        return all(h.vel is not None for h in hs) and not getattr(self, 'by_loudness', False)
+
+    @staticmethod
+    def _heads_by_velocity(hs, L, n_layers):
+        """Layer heads for plugin recordings: spread evenly along the plugin's velocity→loudness curve
+        (velocity and loudness both count), so layers sit where the loudness climbs fast (soft hits) AND
+        across the hard hits where only the tone changes (squashed plugin mixes). The loudest hit of each
+        chosen velocity is the head; the zones later follow the plugin's velocities, so every velocity plays
+        about as loud as in the plugin."""
+        vels = sorted({h.vel for h in hs})
+        if n_layers >= len(vels):
+            targets_v = vels
+        else:
+            lv = {v: max(L[i] for i in range(len(hs)) if hs[i].vel == v) for v in vels}
+            lo_l, hi_l = min(lv.values()), max(lv.values())
+            span_l = max(hi_l - lo_l, 1e-6)
+            x = np.array([(v - vels[0]) / max(vels[-1] - vels[0], 1) for v in vels])
+            y = np.array([(lv[v] - lo_l) / span_l for v in vels])
+            s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
+            targets = np.linspace(0, s[-1], n_layers) if n_layers > 1 else [s[-1]]
+            targets_v, taken = [], set()
+            for t in targets:
+                order = sorted(range(len(vels)), key=lambda k: abs(s[k] - t))
+                k = next((k for k in order if vels[k] not in taken), None)
+                if k is None:
+                    break
+                taken.add(vels[k]); targets_v.append(vels[k])
+        heads = [max((i for i in range(len(hs)) if hs[i].vel == v), key=lambda i: L[i]) for v in targets_v]
+        return sorted(heads)
 
     def _heads_compressed(self, hs, L, n_layers, knee):
         """Soft part: split by loudness as usual. Hard part (loudness flat): heads spread evenly over the
@@ -201,20 +354,20 @@ class Artic:
         return c
 
     def _cost_calc(self, level):
-        n_layers, n_rr, tail_db = LADDER[level]
+        n_layers, n_rr, tail_db = self.ladder[level]
         total = 0
         for g in self.select(n_layers, n_rr):
             for h in g:
-                total += sample_ram_bytes(self.trim_frames(h, tail_db), self.channels)
+                total += sample_ram_bytes(out_frames(self.trim_frames(h, tail_db), h.sr), self.channels)
         return total
 
     def render(self, level):
         """Final audio for each zone: list of layers -> list of (array, sr)."""
-        n_layers, n_rr, tail_db = LADDER[level]
+        n_layers, n_rr, tail_db = self.ladder[level]
         out = []
-        for g in self.select(n_layers, n_rr):
+        for grp_hits in self.select(n_layers, n_rr):
             grp = []
-            for h in g:
+            for h in grp_hits:
                 n = self.trim_frames(h, tail_db)
                 a = h.a[:n].copy()
                 g = getattr(h, 'comp_gain_db', 0.0)
@@ -274,13 +427,13 @@ def fit_budget(artics, budget_bytes, start_level=0):
     while True:
         best = None
         for a in artics:
-            if a.level + 1 >= len(LADDER) or a.weight <= 0:
+            if a.level + 1 >= len(a.ladder) or a.weight <= 0:
                 continue                                  # top rung reached / priority 0 = keep smallest
-            nl, nr, _ = LADDER[a.level + 1]
+            nl, nr, _ = a.ladder[a.level + 1]
             if sum(len(g) for g in a.select(nl, nr)) > getattr(a, 'max_zones', 255):
                 continue                                  # instrument would exceed 255 zones
             d_cost = a.cost(a.level + 1) - a.cost(a.level)
-            d_q = a.weight * (SCORE[a.level + 1] - SCORE[a.level])
+            d_q = a.weight * (rung_score(a.ladder[a.level + 1]) - rung_score(a.ladder[a.level]))
             if d_cost <= 0:
                 ratio = math.inf
             else:

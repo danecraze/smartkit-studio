@@ -13,12 +13,79 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import strikefmt as SF
 from analyse import load_articulation, dedupe, write_wav16, read_schedule, load_scheduled, guess_role
-from plan import Artic, LADDER, WEIGHT, fit_budget, velocity_ranges, expand_compressed
+import plan as PL
+from plan import Artic, WEIGHT, fit_budget, velocity_ranges, expand_compressed, to_out_sr, manual_ladder, MANUAL_DEFAULT
 
 MiB = 1024 * 1024
 
 
 WIN_RESERVED = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
+
+
+def lr_levels(artics):
+    """Left and right RMS of the loudest stereo recordings (where the plugin puts the instrument)."""
+    l = r = 0.0
+    for a in artics:
+        for h in sorted(a.hits, key=lambda h: -h.loud)[:6]:
+            x = h.a
+            if x.ndim == 2 and x.shape[1] == 2:
+                l += float(np.sqrt(np.mean(x[:, 0].astype(np.float64) ** 2)))
+                r += float(np.sqrt(np.mean(x[:, 1].astype(np.float64) ** 2)))
+    return l, r
+
+
+def plugin_pan(artics):
+    """The pad pan (−50 left … +50 right) of where the instrument sits in the plugin's stereo mix."""
+    l, r = lr_levels(artics)
+    if l + r <= 0:
+        return 0
+    pan = int(round(50 * (r - l) / (r + l)))
+    return pan if abs(pan) >= 3 else 0
+
+
+def source_pan(artics):
+    """Mono samples lose the plugin's left/right position: the pad pan that puts the instrument back where it
+    was in the stereo recording (0 for stereo samples, which keep their own left/right)."""
+    if not artics or any(a.channels == 2 for a in artics):
+        return 0
+    return plugin_pan(artics)
+
+
+STEREO_POS = ('plugin', 'centre', 'centre_pan')
+
+
+def centre_stereo(artics):
+    """Stereo samples: balance left and right (same loudness on both sides, power kept), so the sample sits in
+    the middle and the pad pan decides where it plays. Returns the change in dB per side (left, right)."""
+    l, r = lr_levels([a for a in artics if a.channels == 2])
+    if l <= 0 or r <= 0 or abs(20 * np.log10(r / l)) < 0.25:
+        return 0.0, 0.0
+    m = np.sqrt((l * l + r * r) / 2)
+    g = np.array([m / l, m / r], np.float32)
+    for a in artics:
+        if a.channels != 2:
+            continue
+        for h in a.hits:
+            if h.a.ndim == 2 and h.a.shape[1] == 2:
+                h.a = h.a * g
+                h.peak = float(np.abs(h.a).max())
+        a.max_peak = max(h.peak for h in a.hits)
+    return float(20 * np.log10(g[0])), float(20 * np.log10(g[1]))
+
+
+def place_stereo(artics, mode):
+    """Stereo position setting for one instrument → the pad pan to use.
+    plugin: stereo samples exactly as the plugin plays them (pan 0); mono samples get the plugin's pan.
+    centre: samples centred, pan 0.   centre_pan: samples centred, the plugin's left/right goes on the pad pan."""
+    pan = plugin_pan(artics)
+    stereo = any(a.channels == 2 for a in artics)
+    if mode in ('centre', 'centre_pan') and stereo:
+        centre_stereo(artics)
+    if mode == 'centre':
+        return 0
+    if mode == 'plugin':
+        return 0 if stereo else pan
+    return pan
 
 
 def safe(s, n=26, fallback='Untitled'):
@@ -138,11 +205,11 @@ TYPE_FOLDER = {'kick': 'KICKS', 'snare': 'SNARES', 'rim': 'SNARES', 'tom': 'TOMS
 
 # pad zones that copy their partner when nothing is assigned to them ('Fill empty pad zones')
 FILL_FROM = [('C1B', 'C1E'), ('C1E', 'C1B'), ('C2B', 'C2E'), ('C2E', 'C2B'), ('C3B', 'C3E'), ('C3E', 'C3B'),
-             ('R1B', 'R1E'), ('R1E', 'R1B'), ('R1D', 'R1B'), ('H1E', 'H1B'), ('H1B', 'H1E'), ('K2H', 'K1H'),
+             ('R1B', 'R1E'), ('R1E', 'R1B'), ('R1D', 'R1B'), ('H1E', 'H1B'), ('H1B', 'H1E'),
              ('S1R', 'S1H'), ('T1R', 'T1H'), ('T2R', 'T2H'), ('T3R', 'T3H'), ('T4R', 'T4H')]
 PAD_LABEL = {'C1B': 'crash 1 bow', 'C1E': 'crash 1 edge', 'C2B': 'crash 2 bow', 'C2E': 'crash 2 edge',
              'C3B': 'crash 3 bow', 'C3E': 'crash 3 edge', 'R1B': 'ride bow', 'R1E': 'ride edge', 'R1D': 'ride bell',
-             'H1E': 'hi-hat edge', 'H1B': 'hi-hat bow', 'K2H': 'kick 2', 'S1R': 'snare rim', 'T1R': 'tom 1 rim',
+             'H1E': 'hi-hat edge', 'H1B': 'hi-hat bow', 'K2H': 'kick rim', 'S1R': 'snare rim', 'T1R': 'tom 1 rim',
              'T2R': 'tom 2 rim', 'T3R': 'tom 3 rim', 'T4R': 'tom 4 rim'}
 
 
@@ -178,9 +245,18 @@ def factory_open_ranges(n):
     return [(91, 126), (67, 90)] + low[::-1]
 
 
-def build_instruments(artics, pads, closed_from=118):
+def spread_pick(n, k):
+    """k indexes spread evenly over 0..n-1, always the first and the last."""
+    if n <= k:
+        return list(range(n))
+    return sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+
+
+def build_instruments(artics, pads, closed_from=118, max_positions=5):
     """One instrument per articulation, except hi-hats: all openness levels of a surface
-    go into one hi-hat instrument with CC4 pedal ranges, chick + splash into a pedal instrument."""
+    go into one hi-hat instrument with CC4 pedal ranges, chick + splash into a pedal instrument.
+    At most max_positions pedal positions per hi-hat (closed + 4 open, like the factory hats): extra openings
+    are spread out and the others left out (marked a.dropped)."""
     insts, done = [], set()
     hats = [a for a in artics if a.role == 'hihat' and not getattr(a, 'solo', False)]
     by_surface = {}
@@ -191,6 +267,15 @@ def build_instruments(artics, pads, closed_from=118):
         lst.sort(key=lambda t: t[0])                 # tight/closed first, then more and more open
         closed = [a for o, a in lst if o <= 0]
         opens = [a for o, a in lst if o > 0]
+        for a in closed[1:]:
+            a.dropped = True
+        k = max_positions - (1 if closed else 0)
+        if len(opens) > k:
+            keep = spread_pick(len(opens), k)
+            for i, a in enumerate(opens):
+                if i not in keep:
+                    a.dropped = True
+            opens = [opens[i] for i in keep]
         parts = []
         # closed (and tight) share the top of the pedal range
         if closed:
@@ -324,7 +409,25 @@ def build_kit(artics, pad_override, args, log=print):
 
     # group into instruments first: a Strike instrument holds at most 255 zones, so the
     # articulations sharing one (hi-hat openness levels) share that limit
-    instruments = build_instruments(used_artics, pads, args.hat_closed_from)
+    PL.OUT_SR = int(getattr(args, 'out_sr', 44100) or 44100)
+    instruments = build_instruments(used_artics, pads, args.hat_closed_from,
+                                    int(getattr(args, 'hat_positions', 5) or 5))
+    dropped = [a for a in used_artics if getattr(a, 'dropped', False)]
+    if dropped:
+        log('  Hi-hat: at most 5 pedal positions (closed + 4 open, like the factory hats) – left out: '
+            + ', '.join(a.name for a in dropped))
+        used_artics = [a for a in used_artics if not getattr(a, 'dropped', False)]
+
+    # stereo position: as the plugin plays it / centred / centred + the plugin's left-right on the pad pan
+    spos = getattr(args, 'stereo_pos', 'centre_pan')
+    for inst in instruments:
+        inst['pan'] = place_stereo([a for a, *_ in inst['parts']], spos)
+
+    # semi-auto memory: the user's layers / round robins / tail per type (lowered only if the kit does not fit)
+    manual = getattr(args, 'manual', None) if getattr(args, 'memory_mode', 'auto') == 'semi' else None
+    if manual:
+        for a in list(used_artics) + list(getattr(args, 'extras', None) or []):
+            a.ladder_override = manual_ladder(*manual.get(a.role, MANUAL_DEFAULT.get(a.role, MANUAL_DEFAULT['other'])))
     for inst in instruments:
         for a, *_ in inst['parts']:
             a.max_zones = min(getattr(a, 'max_zones', 255), 255 // len(inst['parts']))
@@ -342,6 +445,13 @@ def build_kit(artics, pad_override, args, log=print):
     used, ok = fit_budget(used_artics, budget)
     if not ok:
         log(f'WARNING: even the smallest settings need {used / MiB:.1f} MiB (> {args.budget} MiB). Drop some articulations.')
+    if manual:
+        short = sorted({a.role for a in used_artics if a.level < len(a.ladder) - 1})
+        if short:
+            log('  Semi-auto: not enough memory for your settings – lowered: ' + ', '.join(short)
+                + ' (lower priority goes first; see the memory plan)')
+        else:
+            log('  Semi-auto: every type got your settings')
 
     # 'instrument only' sounds: written as user instruments but not put in the kit. Each one gets about the
     # memory the kit gives the same kind of drum (so it can be swapped in later), or extra_mb if set.
@@ -353,23 +463,63 @@ def build_kit(artics, pad_override, args, log=print):
         _, fits = fit_budget([a], int(cap))
         if not fits:
             a.level = 0
-    instruments += [{'name': a.name, 'category': SF.CAT_NORMAL, 'parts': [(a, 0, 127, 0)], 'extra': True} for a in extras]
+    instruments += [{'name': a.name, 'category': SF.CAT_NORMAL, 'parts': [(a, 0, 127, 0)], 'extra': True,
+                     'pan': place_stereo([a], spos)} for a in extras]
+
+    if getattr(args, 'dry_run', False):            # memory plan only (Settings tab estimate): nothing is written
+        plan = []
+        for inst in instruments:
+            layers = samples = rr = 0; nbytes = 0; tails = []
+            for a, *_ in inst['parts']:
+                nl, nr, tdb = a.ladder[a.level]
+                g = a.select(nl, nr)
+                layers += len(g); samples += sum(len(x) for x in g); rr = max(rr, max(len(x) for x in g))
+                nbytes += a.cost(a.level); tails.append(tdb)
+            plan.append({'name': inst['name'], 'role': inst['parts'][0][0].role, 'extra': inst.get('extra', False),
+                         'parts': len(inst['parts']), 'layers': layers, 'rr': rr, 'samples': samples,
+                         'mib': nbytes / MiB, 'tail_db': min(tails), 'hits': sum(len(a.hits) for a, *_ in inst['parts']),
+                         'distinct': sum(getattr(a, 'distinct', len(a.hits)) for a, *_ in inst['parts']),
+                         'stereo': any(a.channels == 2 for a, *_ in inst['parts'])})
+        return {'plan': plan, 'used_mib': round(sum(p['mib'] for p in plan if not p['extra']), 1),
+                'budget_mib': args.budget}
+
+    # resampling moves the peaks a little (a 48 kHz click is not the same peak at 44.1 kHz): measure the loudest
+    # hits as they will be written, so the loudest sample still lands at 0 dBFS
+    for a in used_artics + extras:
+        for h in sorted(a.hits, key=lambda h: -h.peak)[:3]:
+            if h.sr and h.sr != PL.OUT_SR:
+                y, sr2 = to_out_sr(h.a, h.sr)
+                if sr2 == PL.OUT_SR:
+                    h.peak = float(np.abs(y).max())
+        a.max_peak = max(h.peak for h in a.hits)
 
     # one gain for the whole kit (keeps the balance between drums, avoids clipping)
     peak = max(max(h.peak for h in a.hits) for a in used_artics + extras) if used_artics + extras else 1.0
-    target = float(getattr(args, 'kit_peak', 0.891))
+    target = float(getattr(args, 'kit_peak', 1.0))     # 0 dBFS, like the factory samples
     kit_gain = target / peak
     mode = getattr(args, 'levels', 'kit')
     per_inst = mode in ('instrument', 'mix')
     if mode == 'mix':
-        log('Levels: every instrument at full level (-1 dBFS); the kit pads are turned down to keep the '
-            'plugin\'s mix (loudest instrument at Level 90, Strike Level curve measured on the module)')
+        log('Levels: every instrument at full level (0 dBFS, like the factory samples); the kit pads are turned '
+            f"down to keep the plugin's mix (loudest instrument at Level {getattr(args, 'mix_top_level', 99)}, "
+            'Strike Level curve measured on the module)')
     elif per_inst:
-        log('Levels: every instrument is raised until its loudest hit is at -1 dBFS (balance the drums with the '
+        log('Levels: every instrument is raised until its loudest hit is at 0 dBFS (balance the drums with the '
             'pad levels on the module)')
     else:
         log(f'Kit gain {20 * np.log10(kit_gain):+.1f} dB (loudest hit to {20 * np.log10(target):.1f} dBFS)')
     layer_by_role = getattr(args, 'layer_by_role', None) or {}
+    srcs = {h.sr for a in used_artics + extras for h in a.hits[:1]}
+    probe, sr_probe = to_out_sr(np.zeros((8, 1), np.float32), 44100 if PL.OUT_SR != 44100 else 48000)
+    if sr_probe == PL.OUT_SR or srcs <= {PL.OUT_SR}:
+        log(f'Samples: {PL.OUT_SR / 1000:g} kHz' + (' (resampled from ' + ', '.join(f'{s / 1000:g}' for s in sorted(srcs - {PL.OUT_SR})) + ' kHz)'
+                                                  if srcs - {PL.OUT_SR} else ''))
+    else:
+        log('Samples: kept at the recorded sample rate (scipy for resampling is not installed yet – it installs '
+            'itself in the background; build again in a minute)')
+    log({'plugin': 'Stereo: as the plugin plays it (mono samples get the plugin\'s pan)',
+         'centre': 'Stereo: samples centred, pads in the middle',
+         'centre_pan': 'Stereo: samples centred, the plugin\'s left/right on the pad pan'}.get(spos, ''))
 
     def role_of(inst):
         rs = [a.role for a, *_ in inst['parts']]
@@ -416,7 +566,7 @@ def build_kit(artics, pad_override, args, log=print):
         for a, plo, phi, splash in inst['parts']:
             layers = a.render(a.level)
             ranges = velocity_ranges([[h for _, h in g] for g in layers], args.curve,
-                                    by_vel=getattr(a, 'knee', None) is not None)
+                                    by_vel=getattr(a, 'knee', None) is not None or a.follows_velocity())
             for (vlo, vhi), grp in zip(ranges, layers):
                 for k, (audio, h) in enumerate(grp):
                     # <instrument> [p<pedal start>] v<top velocity> r<round robin>.wav; hi-hat samples carry their
@@ -429,14 +579,16 @@ def build_kit(artics, pad_override, args, log=print):
                         sname = safe(fit_name(iname.split('_', 1)[1], code), 26)
                     fname = f'{sname}{pos}{spl} v{vhi:03d} r{k + 1}.wav'
                     rel = f'{lib}/{iname}/{fname}'
-                    audio = audio * g_inst
-                    write_wav16(os.path.join(args.out, 'Samples', lib, iname, fname), audio, h.sr)
+                    audio, sr_out = to_out_sr(audio * g_inst, h.sr)     # the chosen sample rate (44.1 / 48 kHz)
+                    audio = np.clip(audio, -1.0, 1.0)                     # resampling can overshoot a hair
+                    write_wav16(os.path.join(args.out, 'Samples', lib, iname, fname), audio, sr_out)
                     paths.append(':' + rel)
                     gain = 64 if args.gain == 'unity' else round(64 * 32767 / max(1, np.abs(audio).max() * 32767))
                     zones.append(SF.make_zone(len(paths) - 1, vlo, vhi, first_of_group=(k == 0), gain=gain,
                                               pedal_lo=plo, pedal_hi=phi, splash=splash))
-            nl, nr, tdb = LADDER[a.level]
-            parts.append({'articulation': a.name, 'role': a.role, 'renders': a.n_raw, 'distinct': len(a.hits),
+            nl, nr, tdb = a.ladder[a.level]
+            parts.append({'articulation': a.name, 'role': a.role, 'renders': a.n_raw,
+                          'distinct': getattr(a, 'distinct', len(a.hits)),
                           'layers': len(layers), 'rr_max': max(len(g) for g in layers), 'tail_db': tdb,
                           'channels': a.channels, 'pedal': [plo, phi], 'splash': splash,
                           'ram_mib': round(a.cost(a.level) / MiB, 2), 'source_mib': round(a.src_bytes / MiB, 2),
@@ -455,7 +607,7 @@ def build_kit(artics, pad_override, args, log=print):
         inst['path'] = f':{ifold}/{iname}.sin'
         inst['folder'] = ifold
         report.append({'folder': ifold, 'instrument': iname, 'zones': len(zones), 'parts': parts, 'in_kit': not inst.get('extra'),
-                       'gain_db': round(inst['gain_db'], 1)})
+                       'gain_db': round(inst['gain_db'], 1), 'pan': inst.get('pan', 0)})
 
     tpl_path = args.template or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'template.skt')
     if os.path.exists(tpl_path):
@@ -466,6 +618,7 @@ def build_kit(artics, pad_override, args, log=print):
                 assign[pid] = inst['path']
         assign_b = {pid: inst_path[id(a)] for pid, a in pads_b.items() if id(a) in inst_path}
         role_by_path = {inst['path']: inst.get('role', 'other') for inst in instruments if 'path' in inst}
+        pan_by_path = {inst['path']: inst.get('pan', 0) for inst in instruments if 'path' in inst}
         if getattr(args, 'no_pads', False):                  # 'instruments only': the kit gets no pads,
             assign, assign_b = {}, {}                        # the instruments are assigned on the module
             log('Instruments only: no pads assigned in the kit – choose the instruments on the module.')
@@ -489,7 +642,7 @@ def build_kit(artics, pad_override, args, log=print):
                 if 'path' not in i or i.get('extra'):
                     continue
                 db = i['mix_db'] - loud                      # 0 for the loudest instrument
-                top = getattr(args, 'mix_top_level', 90)     # the loudest instrument sits at Level 90
+                top = getattr(args, 'mix_top_level', 99)     # the loudest instrument sits at Level 99
                 lv = levelcal.level_for_db(curve, levelcal.db_for_level(curve, top) + db)
                 mix_level[i['path']] = lv
                 note = '  (lowest useful level – quieter than the plugin)' if db < levelcal.db_for_level(curve, 1) else ''
@@ -499,6 +652,8 @@ def build_kit(artics, pad_override, args, log=print):
             layer_kw[pid] = dict(layer_by_role.get(role, {}))
             if path in mix_level:
                 layer_kw[pid]['level'] = mix_level[path]
+            if pan_by_path.get(path):
+                layer_kw[pid]['pan'] = max(-50, min(50, int(layer_kw[pid].get('pan', 0)) + pan_by_path[path]))
             pp = dict((getattr(args, 'pad_settings', None) or {}).get(role, {}))
             note = (getattr(args, 'pad_notes', None) or {}).get(pid)
             if note is not None:
@@ -509,6 +664,8 @@ def build_kit(artics, pad_override, args, log=print):
             layer_kw_b[pid] = dict(layer_by_role.get(role_by_path.get(path, 'other'), {}))
             if path in mix_level:
                 layer_kw_b[pid]['level'] = mix_level[path]
+            if pan_by_path.get(path):
+                layer_kw_b[pid]['pan'] = max(-50, min(50, int(layer_kw_b[pid].get('pan', 0)) + pan_by_path[path]))
             if pid not in pad_patch:                     # a pad with only layer B still gets its settings
                 pp = dict((getattr(args, 'pad_settings', None) or {}).get(role_by_path.get(path, 'other'), {}))
                 note = (getattr(args, 'pad_notes', None) or {}).get(pid)
@@ -532,12 +689,13 @@ def build_kit(artics, pad_override, args, log=print):
     if pads_b and not getattr(args, 'no_pads', False):
         log('Layer B: ' + ', '.join(f'{pid} {a.name}' for pid, a in sorted(pads_b.items())))
     for r in report:
-        log(f"  {r['folder']}/{r['instrument']}  ({r['zones']} zones, gain {r['gain_db']:+.1f} dB)"
+        log(f"  {r['folder']}/{r['instrument']}  ({r['zones']} zones, gain {r['gain_db']:+.1f} dB"
+            + (f", pan {r['pan']:+d} like the plugin" if r.get('pan') else '') + ')'
             + ('' if r['in_kit'] else '   [instrument only – not in the kit]'))
         for q in r['parts']:
             ped = f"  pedal {q['pedal'][0]}-{q['pedal'][1]}" if q['role'] in ('hihat', 'pedal') else ''
             log(f"     {q['articulation']:38s} {q['layers']:2d} layers x up to {q['rr_max']} RR  tail {q['tail_db']} dB  "
-                  f"{'stereo' if q['channels'] == 2 else 'mono  '}  {q['ram_mib']:6.2f} MiB  (source {q['source_mib']:.1f} MiB){ped}")
+                  f"{'stereo' if q['channels'] == 2 else 'mono  '}  {q['ram_mib']:6.2f} MiB  ({q['distinct']} different samples in {q['renders']} recordings){ped}")
     return summary
 
 

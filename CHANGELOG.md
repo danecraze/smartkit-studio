@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.21
+- **Memory planner: Auto or Semi-auto.** Auto = SmartKit's own plan (as before). Semi-auto = you set velocity
+  layers, round robins and tail length (dB) per type of drum on the Settings tab; when the kit fits, every type
+  gets exactly that, otherwise the lowest priorities are lowered first (logged, and shown in the memory plan).
+- **Stereo position** (Settings): centred samples + the plugin's left/right on the pad pan (default – adjust the
+  pan on the module like Level for loudness), exactly as the plugin plays it, or centred (pan 0).
+- **Sample rate**: 44.1 kHz by default (the plugin's own rate, no resampling, ~8 % less memory); 48 kHz
+  (like the factory samples) as an option. Resampled sounds still reach exactly 0 dBFS.
+- **Hi-hat: 5 pedal positions** (closed + 4 open, like the factory hats). Plugins with more openings (SD3 tip
+  open 1–5) get 4 spread-out openings (open 1, 2, 4, 5); fewer when the plugin has fewer.
+
+## 0.20
+- **Memory per type of drum.** Each type has its own upgrade ladder: snare the most layers and round robins
+  (up to 16 × 5), kick fewer (up to 8 × 4), toms fewer round robins than the factory PowerStation kit
+  (up to 10 × 3), hi-hat 4–5 velocity layers per pedal position, cymbals up to 6–7 layers with long tails –
+  the last cymbal upgrades only lengthen the tails, bought when memory is left. The per-type priority on the
+  Settings tab still decides who gets memory first.
+- **Identical samples are recognised.** When a plugin plays the same sample at several velocities (only the
+  level changes) SmartKit treats them as one sample and never uses it as a round robin of itself. The memory
+  plan shows "different samples" per instrument.
+- **Left stays left.** Mono samples get the pad pan the instrument had in the plugin's stereo mix (stereo
+  samples keep their own left/right).
+- **Recording default: every velocity** (127 hits per sound, every sample the plugin has; a saved setting is
+  changed once). Record still adds only what is missing.
+
+## 0.19
+- **Velocity layers follow the plugin.** For plugin recordings the layers are now spread along the plugin's
+  own velocity→loudness curve and each zone plays the hits recorded at those velocities. Before, the zones were
+  spread by loudness: with a squashed (compressed) plugin mix, velocity 75 played a hit recorded at velocity
+  ~29, about 20 dB quieter than the plugin – the main reason kits sounded quieter than factory kits.
+- **Fewer, better layers** (closer to factory kits: 3–7 velocity groups with 2–4 round robins): the memory
+  planner now gives every layer round robins and longer tails before adding layers (at most 14 layers × 4).
+- **48 kHz samples** like the factory ones (plugin recordings are resampled; needs scipy, installed
+  automatically in the background).
+- Kit compressor defaults: threshold 0, output 0 dB (a saved setting is reset once).
+
+## 0.18
+- **Louder kits, like the factory ones.** Samples are now raised to **0 dBFS** (the loudest hit of every
+  instrument at full scale – exactly like the Strike's own samples, so a SmartKit instrument sits at the same
+  level in a factory kit); was −1 dBFS. In "keep the plugin's mix" mode the loudest instrument now gets pad
+  **Level 99** (was 90, +4.3 dB). Together about 5 dB louder.
+- Kit compressor output defaults to 0 dB (a saved −24 dB is reset once).
+- **EQ/Comp per type** (Strike settings tab): tick which types go through the kit's EQ and compressor – e.g.
+  kick, snare and toms compressed, cymbals left natural (pad setting "EQ/Comp send", like the factory kits).
+- **More even velocity layers for compressed sounds.** "Compressed sounds" is now **Off** by default: velocity
+  layers follow the loudness like every other sound, with no extra layers squeezed into the hard hits (they made
+  some snares sound uneven). The old behaviour is still there as an option on the Settings tab.
+- **Round robins from neighbouring velocities.** Plugins are now recorded at every 2nd velocity (64 velocities,
+  1 take – the same recording time as before), and a layer's round robins are the hits of the nearest
+  velocities (a slightly different stroke, never the same velocity twice), played exactly as the plugin played
+  them – no level matching. Your saved "every 4th velocity, 2 takes" is switched over once.
+- **Record only what's missing.** Sounds recorded before keep their hits; Record adds only the velocities /
+  takes that are missing (e.g. the in-between velocities after going from every 4th to every 2nd).
+- **Memory plan – samples per instrument** (Settings tab): a table with each instrument's velocity layers,
+  round robins, samples, recorded hits, MB, tail cut and mono/stereo, from the recordings made so far –
+  nothing is written.
+
+## 0.17
+- **Kick rim.** The kick jack's ring is a pad of its own on the Strike (pad K2H, MIDI note 37), so it can play
+  any sound – e.g. an extra cymbal on a TRS Y-splitter. "Kick 2" is now called **Kick rim** in the pad lists.
+- Suggestions put a second kick (GM note 35) on the kick rim when the kit has one.
+- "Fill empty pad zones" no longer copies the kick onto the kick rim, so an unused rim stays silent.
+
 ## 0.16
 - **Layer A and layer B.** The sounds list has a column for each layer of a Strike pad: click it to choose the
   pad(s). A sound can go on layer A, layer B or both; sounds on the same layer of a pad can still be combined
