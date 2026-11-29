@@ -1712,7 +1712,10 @@ class App(tk.Tk):
         self.refresh_row(key); self.save_map()
 
     def place_editor(self, key, col, widget):
-        x, y, w, h = self.tree.bbox(key, col)
+        self.tree.see(key)
+        self.tree.update_idletasks()
+        box = self.tree.bbox(key, col)
+        x, y, w, h = box if box else (0, 0, 200, 26)           # row not drawn yet: edit at the top
         widget.place(in_=self.tree, x=x, y=y, width=max(w, 120), height=h)
         widget.focus_set()
         self.editor = widget

@@ -3,6 +3,8 @@
 ## 0.23
 - **Simple | Advanced switch in the header**, next to File / View / Help, on every step (the View menu still
   has it too). The chosen one is lit in the accent colour.
+- Renaming a sound (double-click / right-click → rename) no longer fails when its row is scrolled out of view.
+- Tests: leftovers of closed test windows are cleaned up on the main thread (GitHub's Windows runner aborted).
 
 ## 0.22 – tidier window
 - **Simple / Advanced view** (View menu). Simple shows what most kits need; Advanced shows every setting

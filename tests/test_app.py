@@ -1,6 +1,16 @@
 """The whole app, headless: add a sample folder, suggest pads, build. Skipped when no display is available."""
-import os, glob
+import os, glob, gc
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _collect_in_main_thread():
+    """Each test makes and destroys a SmartKit window. Collect its leftovers here, on the main thread: if
+    Python collected an old Tk window inside one of SmartKit's worker threads, Tcl would abort the run (seen on
+    GitHub's Windows runners). The real program has one window for its whole life, so this only affects tests."""
+    gc.collect()
+    yield
+    gc.collect()
 
 
 def new_app(A):
