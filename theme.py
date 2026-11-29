@@ -22,6 +22,10 @@ PALETTES = {
         on_accent='#17130b',
         select='#4a3a1c',
         on_select='#ffffff',
+        ok='#7fbf7f',
+        warn='#e3a33f',
+        err='#e06c6c',
+        tip='#2b3036',
     ),
     'light': dict(
         bg='#f2f3f5',
@@ -37,12 +41,17 @@ PALETTES = {
         on_accent='#ffffff',
         select='#f5dfb8',
         on_select='#1c1f23',
+        ok='#2e7d32',
+        warn='#a35f00',
+        err='#c62828',
+        tip='#ffffff',
     ),
 }
 
 C = dict(PALETTES['dark'])          # current colours (updated by apply)
 _tk_widgets = []                    # plain tk widgets (Text, Listbox, Canvas, Menu) to recolour on a switch
 _windows = []                       # toplevels whose title bar follows the theme
+_meters = []                        # MemoryBar widgets (redrawn on a theme switch)
 
 
 def _family(root, *names):
@@ -88,6 +97,7 @@ def apply(root, name='dark'):
     s.configure('Bar.TFrame', background=C['panel'])
     s.configure('TLabel', background=C['bg'], foreground=C['text'])
     s.configure('Muted.TLabel', foreground=C['muted'])
+    s.map('TLabel', foreground=[('disabled', C['faint'])], background=[('disabled', C['bg'])])
     s.configure('Small.TLabel', foreground=C['muted'], font=F['small'])
     s.configure('Head.TLabel', font=F['semi'])
     s.configure('Title.TLabel', font=F['title'])
@@ -167,8 +177,29 @@ def apply(root, name='dark'):
               bordercolor=[('active', C['hover'])], lightcolor=[('active', C['hover'])],
               darkcolor=[('active', C['hover'])])
     s.configure('StepOn.TFrame', background=C['accent'])
+    # Simple | Advanced switch in the header
+    s.configure('Seg.TButton', background=C['field'], foreground=C['muted'], font=F['small'], padding=(12, 3),
+                bordercolor=C['border'], lightcolor=C['field'], darkcolor=C['field'])
+    s.map('Seg.TButton', background=[('active', C['hover'])], foreground=[('active', C['text'])],
+          lightcolor=[('active', C['hover'])], darkcolor=[('active', C['hover'])])
+    s.configure('SegOn.TButton', background=C['accent'], foreground=C['on_accent'], font=F['semi'], padding=(12, 3),
+                bordercolor=C['accent'], lightcolor=C['accent'], darkcolor=C['accent'])
+    s.map('SegOn.TButton', background=[('active', C['accent_hover'])], lightcolor=[('active', C['accent_hover'])],
+          darkcolor=[('active', C['accent_hover'])], bordercolor=[('active', C['accent_hover'])])
     s.configure('StepOff.TFrame', background=C['panel'])
     s.configure('Help.TLabel', foreground=C['muted'])
+    s.configure('Info.TLabel', foreground=C['faint'], font=F['small'])
+    s.map('Info.TLabel', foreground=[('active', C['accent'])])
+    s.configure('Section.TLabel', foreground=C['accent'], font=F['small'])
+    s.configure('Empty.TLabel', background=C['panel'], foreground=C['faint'], font=F['ui'])
+    s.configure('Stat.TLabel', font=F['title'])
+    s.configure('Panel.TFrame', background=C['panel'])
+    s.configure('Panel.TLabel', background=C['panel'], foreground=C['text'])
+    s.configure('PanelMuted.TLabel', background=C['panel'], foreground=C['muted'], font=F['small'])
+    s.configure('PanelStat.TLabel', background=C['panel'], foreground=C['text'], font=F['title'])
+    s.configure('Stop.TButton', background=C['err'], foreground='#ffffff', bordercolor=C['err'],
+                lightcolor=C['err'], darkcolor=C['err'], padding=(10, 2), font=F['small'])
+    s.map('Stop.TButton', background=[('active', C['err'])])
     s.configure('HelpHead.TLabel', foreground=C['faint'], font=F['small'])
     s.map('HelpHead.TLabel', foreground=[('active', C['text'])])
 
@@ -208,6 +239,8 @@ def apply(root, name='dark'):
         _paint(w)
     for w in [w for w in _windows if _alive(w)]:
         title_bar(w)
+    for w in [w for w in _meters if _alive(w)]:
+        w.redraw()
 
 
 def _alive(w):
@@ -801,3 +834,105 @@ class _MenuSession:
         except (tk.TclError, KeyError):
             self.close(); return
         self.root.after(250, self._watch)
+
+
+# ================================================================ small helpers for a tidy GUI
+class Tooltip:
+    """A themed tip that appears when the pointer rests on a widget (half a second)."""
+
+    def __init__(self, widget, text, wrap=440):
+        self.w, self.text, self.wrap, self.tw, self.job = widget, text, wrap, None, None
+        widget.bind('<Enter>', self._enter, add='+')
+        widget.bind('<Leave>', self._leave, add='+')
+        widget.bind('<ButtonPress>', self._leave, add='+')
+
+    def _enter(self, _e=None):
+        self._cancel()
+        self.job = self.w.after(450, self._show)
+
+    def _leave(self, _e=None):
+        self._cancel()
+        if self.tw is not None:
+            try:
+                self.tw.destroy()
+            except tk.TclError:
+                pass
+            self.tw = None
+
+    def _cancel(self):
+        if self.job:
+            try:
+                self.w.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+
+    def _show(self):
+        text = self.text() if callable(self.text) else self.text
+        if not text or not _alive(self.w):
+            return
+        self.tw = tw = tk.Toplevel(self.w)
+        tw.wm_overrideredirect(True)
+        try:
+            tw.attributes('-topmost', True)
+        except tk.TclError:
+            pass
+        tk.Label(tw, text=text, justify='left', wraplength=self.wrap, background=C['tip'], foreground=C['text'],
+                 font=F.get('small'), padx=10, pady=7, borderwidth=1, relief='solid',
+                 highlightthickness=0).pack()
+        tw.update_idletasks()
+        x = self.w.winfo_rootx() + 12
+        y = self.w.winfo_rooty() + self.w.winfo_height() + 4
+        sw, sh = tw.winfo_screenwidth(), tw.winfo_screenheight()
+        if x + tw.winfo_reqwidth() > sw:
+            x = max(0, sw - tw.winfo_reqwidth() - 8)
+        if y + tw.winfo_reqheight() > sh:
+            y = self.w.winfo_rooty() - tw.winfo_reqheight() - 4
+        tw.geometry(f'+{x}+{y}')
+
+
+def tip(widget, text):
+    """Attach a tooltip; returns the widget (so it can be used inline)."""
+    if text:
+        Tooltip(widget, text)
+    return widget
+
+
+def info(parent, text):
+    """A small (i) mark that explains the setting next to it when the pointer rests on it."""
+    lab = ttk.Label(parent, text='ⓘ', style='Info.TLabel', cursor='question_arrow')
+    lab.bind('<Enter>', lambda e: lab.state(['active']), add='+')
+    lab.bind('<Leave>', lambda e: lab.state(['!active']), add='+')
+    return tip(lab, text)
+
+
+class MemoryBar(tk.Canvas):
+    """How much of the sample memory the kit uses: a thin bar with the numbers on it."""
+
+    def __init__(self, parent, width=220, height=16, on_panel=False, **kw):
+        super().__init__(parent, width=width, height=height, highlightthickness=0, borderwidth=0, **kw)
+        self.used, self.total, self.text, self.on_panel = None, None, None, on_panel
+        _meters.append(self)
+        self.bind('<Configure>', lambda e: self.redraw())
+        self.redraw()
+
+    def set(self, used, total, text=None):
+        self.used, self.total, self.text = used, total, text
+        self.redraw()
+
+    def redraw(self):
+        try:
+            self.delete('all')
+            bg = C['panel'] if self.on_panel else C['bg']
+            self.configure(background=bg)
+            w, h = max(self.winfo_width(), int(self['width'])), int(self['height'])
+            self.create_rectangle(0, 0, w, h, fill=C['field'], outline=C['border'])
+            if self.used is not None and self.total:
+                frac = max(0.0, min(1.0, self.used / self.total))
+                col = C['err'] if self.used > self.total else (C['warn'] if frac > 0.97 else C['accent'])
+                self.create_rectangle(1, 1, max(1, int((w - 1) * frac)), h - 1, fill=col, outline='')
+            label = self.text if self.text is not None else (
+                f'{self.used:.0f} of {self.total:.0f} MB' if self.used is not None and self.total else 'memory: not planned yet')
+            self.create_text(w // 2, h // 2, text=label, fill=C['text'], font=F.get('small'))
+        except tk.TclError:
+            pass

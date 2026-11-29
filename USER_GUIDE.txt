@@ -1,14 +1,20 @@
-SmartKit Studio – user guide (v0.12)
+SmartKit Studio – user guide (v0.22)
 ==================================================================================
 
 START: double-click "SmartKit Studio.bat"
+
+VIEW             The Simple | Advanced switch at the top (or the View menu). Simple (default) shows the settings most kits need; View → Advanced shows every
+                 setting (recording, velocity curve, compressed sounds, card layout, pitch/filter/velocity
+                 per type, the memory planner table, extra columns on step 2). Point at an (i) for an
+                 explanation of the setting next to it; the (i) next to "What to do" explains the step.
+                 The bar at the bottom right shows the kit's sample memory from the last plan or build.
 
 1 Drum plugin    Pick the plugin, name the kit, Load plugin (progress bar shows the time),
                  Open plugin window, choose the kit, wait for it to load, then press
                  "Kit loaded – continue" in the small SmartKit window (top right of the screen).
                  SmartKit then goes on to step 2 by itself. "Use saved kit" next time.
 1 Sources (samples) Sounds you already have – no plugin and no recording needed. Mix them with plugin sounds
-                 in one kit if you like. Their sounds appear on tab 2 like the plugin's (type, code, name, pads).
+                 in one kit if you like. Their sounds appear on step 2 like the plugin's (type, code, name, pads).
                  - Add folder…  any folder of WAV files, e.g. a folder in Samples on the SD card. Names are read
                    the way common drum converters name them: '<drum>_<id> <CODE> <number>v<velocity>':
                    K kick, Sn snare, SnR rimshot, SnSS sidestick, T1..T5 toms (T1R rim), HBC/HBT/HBO1-5 hat bow
@@ -25,9 +31,9 @@ START: double-click "SmartKit Studio.bat"
                    codes and memory plan. Hi-hats are split into their pedal positions (closed, open 1 …,
                    chick, splash). Preset (internal) samples cannot be read.
                  - Add recordings to cut…  one WAV per drum, played soft to loud with gaps: cut into single hits.
-                 All samples are converted to 48 kHz like the factory ones. Right-click a sound on tab 2 →
+                 Samples are written at 44.1 kHz (or 48 kHz, step 3). Right-click a sound on step 2 →
                  "Code (5 letters)" if a name was read wrong. Remove takes a source out (files are not touched).
-2 Find sounds    With Superior Drummer / EZdrummer the instruments and articulations are read from
+2 Sounds & pads With Superior Drummer / EZdrummer the instruments and articulations are read from
                  the plugin itself; other plugins: every note in the "notes" box is tried.
                  Columns: "sound in the plugin" = articulation · drum name (SD3 code), and the
                  Strike instrument name = 5-letter code + drum name, max 26 plain characters, e.g.
@@ -132,7 +138,7 @@ Clean up         File → Clean up this kit's project files (or Clean up… on s
                  the module first, then move the plugin recordings (the big part), the Find-sounds
                  test hits, a kit built into the project folder or the whole project to the
                  Recycle Bin. The SD card, sample folders and presets are never touched.
-4 Strike settings  Per type of drum: level, pan, decay, pitch (semi/fine), filter cutoff,
+4 Module settings Per type of drum: level, pan, decay, pitch (semi/fine), filter cutoff,
                  velocity to level/decay/filter/pitch, velocity low/high, reverb send. Kit effects:
                  kit level, reverb, compressor, EQ (FX1/FX2 off). The EQ/Comp column chooses
                  which types (kick, snare, toms …) go through the compressor and EQ. Pads send the plugin's MIDI note.

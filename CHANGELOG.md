@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.23
+- **Simple | Advanced switch in the header**, next to File / View / Help, on every step (the View menu still
+  has it too). The chosen one is lit in the accent colour.
+
+## 0.22 – tidier window
+- **Simple / Advanced view** (View menu). Simple shows what most kits need; Advanced shows every setting
+  (recording, velocity curve, compressed sounds, card layout, pitch/filter/velocity per type, the memory
+  table, the extra columns on step 2). Your choice is remembered.
+- **Short help, details on demand.** Each step's help is one or two lines; the (i) next to it and next to every
+  setting explains the rest when you point at it. Buttons have tips too.
+- **Sources:** two boxes (Drum plugin / Your own samples); the loading bar only shows while loading; old notes
+  removed (Audio Engine Inactive, "converted to 48 kHz").
+- **Sounds & pads:** one toolbar, presets in the File menu, sounds listed in drum order (kick, snare, toms,
+  hi-hat, cymbals), a count of sounds / ticked / in the kit, and a hint when the list is empty.
+- **Kit settings** in sections: Where the kit goes, Sound, Memory planner (with a memory bar), and – in Advanced
+  view – Recording and Instruments on the card. Shorter option names (saved settings are converted).
+- **Module settings:** Level, Pan, Decay, Reverb and EQ/Comp in Simple view; Level defaults to 99; effect
+  settings are greyed out while that effect is OFF.
+- **Record & build:** a summary (sounds in the kit, still to record and how long, sample memory, where it goes)
+  and a colour-coded log. One Stop button in the status bar while SmartKit works; progress bars only while working.
+- **Kit memory** in the status bar on every step.
+
 ## 0.21
 - **Memory planner: Auto or Semi-auto.** Auto = SmartKit's own plan (as before). Semi-auto = you set velocity
   layers, round robins and tail length (dB) per type of drum on the Settings tab; when the kit fits, every type

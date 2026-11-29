@@ -357,7 +357,8 @@ def test_memory_plan_estimate(converter_library, tmp_path, monkeypatch):
         app.do_build(plan_only=True)
         rows = [app.plan_tree.item(i, 'values') for i in app.plan_tree.get_children()]
         assert len(rows) >= 5 and all(int(v[4]) >= 1 for v in rows)
-        assert 'MB of' in app.plan_info.get()
+        assert 'instruments' in app.plan_info.get() and ' of 196 MB' in app.plan_bar.text
+        assert app.mem_bar.text == app.plan_bar.text                  # the status bar shows the kit memory too
         assert not os.path.exists(out)
     finally:
         app.destroy()
@@ -371,3 +372,41 @@ def test_record_only_missing_velocities(tmp_path):
     (d / 'r1 v1.silent').write_bytes(b'')
     miss = H.missing_hits(str(d), [127, 125, 123, 1], 1)
     assert miss == [(125, 1)]
+
+
+def test_simple_and_advanced_view(converter_library, tmp_path, monkeypatch):
+    """0.22: Simple view hides the tweak settings, Advanced shows them; old option names are read."""
+    tk = pytest.importorskip('tkinter')
+    try:
+        r = tk.Tk(); r.destroy()
+    except tk.TclError:
+        pytest.skip('no display')
+    import json
+    import smartkit_app as A
+    monkeypatch.setattr(A, 'PROJECTS', str(tmp_path / 'Projects'))
+    monkeypatch.setattr(A, 'SETTINGS_FILE', str(tmp_path / 'studio_settings.json'))
+    json.dump({'levels': 'Maximise every instrument (each to 0 dBFS)',
+               'stpos': 'Exactly as the plugin plays it (stereo kept, mono samples panned like the plugin)',
+               'comp_v18': True, 'rec_v20': True}, open(tmp_path / 'studio_settings.json', 'w'))
+    for name in ('showinfo', 'showerror', 'showwarning'):
+        monkeypatch.setattr(A.messagebox, name, lambda *a, **k: None)
+    app = new_app(A)
+    try:
+        assert app.v_levels.get() == A.LEVEL_MODES[1] and app.v_stpos.get() == A.STEREO_POS_MODES[1]
+        app.v_kit.set('View Kit'); app.refresh_project()
+        app.add_source([converter_library], 'folder')
+        app.update()
+        assert app.v_view.get() == 'simple'
+        assert 'notes' not in app.tree['displaycolumns'] and not app.mem_table.winfo_manager()
+        hidden = [w for w in app._adv if not w.winfo_manager()]
+        assert hidden                                              # tweak settings are out of the way
+        app.v_view.set('advanced'); app.apply_view(); app.update()
+        assert all(w.winfo_manager() for w in app._adv)
+        assert 'notes' in app.tree['displaycolumns'] and app.mem_table.winfo_manager()
+        assert app.colname('#9') == 'notes'
+        app.v_view.set('simple'); app.apply_view(); app.update()
+        assert app.colname('#5') == 'pads'                         # clicks still find the right column
+        app.v_memmode.set(A.MEM_MODES[1]); app.update()
+        assert app.mem_table.winfo_manager()                       # semi-auto shows its table in Simple view too
+    finally:
+        app.destroy()
