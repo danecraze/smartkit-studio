@@ -1433,7 +1433,7 @@ class App(tk.Tk):
         tf = ttk.Frame(t); tf.pack(fill='both', expand=True, padx=12, pady=(8, 12))
         self.tree_frame = tf
         tr = ttk.Treeview(tf, columns=cols, show='tree headings', height=18)
-        tr.column('#0', width=170, stretch=False); tr.heading('#0', text='instrument')
+        tr.column('#0', width=230, stretch=False); tr.heading('#0', text='instrument')
         for c, w, txt in [('use', 40, 'use'), ('full', 300, 'sound – double-click to play'),
                           ('name', 200, 'Strike instrument name'), ('type', 70, 'type'),
                           ('pads', 150, 'Strike pad – layer A'), ('padsb', 130, 'layer B'), ('ring', 64, 'ring (s)'),

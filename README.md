@@ -14,13 +14,16 @@ folder of drum samples into a ready-to-play kit for the Alesis Strike / Strike P
 
 ## Screenshots
 
+A **Simple | Advanced** switch at the top: Simple shows the settings most kits need, Advanced shows every
+setting for fine-tuning. Point at an ⓘ for an explanation of the setting next to it.
+
 | | |
 |---|---|
-| **1 · Sources** – load the drum plugin or add sample folders, SFZ, Decent Sampler, Hydrogen or Strike instruments | **2 · Find sounds** – every drum and articulation with its Strike name, type and pads (double-click to play) |
-| ![Sources](docs/images/01-sources.png) | ![Find sounds](docs/images/02-find-sounds.png) |
-| **3 · Settings** – recording, memory planner, levels, folders, output (SD card) | **4 · Strike settings** – level, decay, pitch, filter, velocity per drum type; kit reverb, compressor and EQ |
-| ![Settings](docs/images/03-settings.png) | ![Strike settings](docs/images/04-strike-settings.png) |
-| **5 · Record & build** – record the plugin and build the kit; the log shows every instrument's layers and memory | |
+| **1 · Sources** – load the drum plugin or add sample folders, SFZ, Decent Sampler, Hydrogen or Strike instruments | **2 · Sounds & pads** – every drum and articulation with its Strike name, type and pads, in drum order (double-click to play) |
+| ![Sources](docs/images/01-sources.png) | ![Sounds and pads](docs/images/02-find-sounds.png) |
+| **3 · Kit settings** – where the kit goes, sample rate, stereo, levels and the memory plan per instrument | **4 · Module settings** (Advanced view) – level, pan, decay, pitch, filter, velocity per drum type; kit reverb, compressor and EQ |
+| ![Kit settings](docs/images/03-settings.png) | ![Module settings](docs/images/04-strike-settings.png) |
+| **5 · Record & build** – a summary (sounds, recording left, memory, SD card), then record and build; the log shows every instrument's layers and memory | |
 | ![Record and build](docs/images/05-record-build.png) | |
 
 ## Features
