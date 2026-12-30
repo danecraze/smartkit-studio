@@ -252,11 +252,25 @@ def spread_pick(n, k):
     return sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
 
 
-def build_instruments(artics, pads, closed_from=118, max_positions=5):
+def hat_fades(plo, phi, width=6):
+    """Blend widths (zone +12 / +13) for one hi-hat opening, in the factory pattern (Open 0/4, semi 6/6,
+    Closed 0/0 with width 6): the closed position stays crisp, the most open fades in a bit less, every
+    opening in between blends both ways. A single range covering the whole pedal gets no blend."""
+    w = max(0, int(width))
+    if w == 0 or (plo <= 0 and phi >= 127):
+        return 0, 0
+    if phi >= 127:                      # closed
+        return 0, 0
+    if plo <= 0:                        # most open
+        return 0, round(w * 2 / 3)
+    return w, w
+
+
+def build_instruments(artics, pads, closed_from=118, max_positions=None):
     """One instrument per articulation, except hi-hats: all openness levels of a surface
     go into one hi-hat instrument with CC4 pedal ranges, chick + splash into a pedal instrument.
-    At most max_positions pedal positions per hi-hat (closed + 4 open, like the factory hats): extra openings
-    are spread out and the others left out (marked a.dropped)."""
+    Every opening the plugin has is kept; with max_positions (e.g. 5 = closed + 4 open, like the factory hats)
+    extra openings are spread out and the others left out (marked a.dropped)."""
     insts, done = [], set()
     hats = [a for a in artics if a.role == 'hihat' and not getattr(a, 'solo', False)]
     by_surface = {}
@@ -269,7 +283,7 @@ def build_instruments(artics, pads, closed_from=118, max_positions=5):
         opens = [a for o, a in lst if o > 0]
         for a in closed[1:]:
             a.dropped = True
-        k = max_positions - (1 if closed else 0)
+        k = (max_positions - (1 if closed else 0)) if max_positions else len(opens)
         if len(opens) > k:
             keep = spread_pick(len(opens), k)
             for i, a in enumerate(opens):
@@ -337,6 +351,8 @@ def main(argv=None):
     ap.add_argument('--curve', type=float, default=1.0, help='velocity curve (1 = even dB steps)')
     ap.add_argument('--vel-level', type=int, default=0, help='instrument VEL>LEVEL (0 = dynamics from samples only)')
     ap.add_argument('--hat-closed-from', type=int, default=118, help='hi-hat pedal value (CC4) from which the hat counts as closed')
+    ap.add_argument('--hat-fade', type=int, default=6,
+                    help='hi-hat blend between openings in pedal steps (6 = factory, 0 = hard switch)')
     ap.add_argument('--gain', choices=['unity', 'normalise'], default='unity',
                     help="zone gain field: 'unity' keeps the recorded levels, 'normalise' writes what the Strike Editor writes")
     ap.add_argument('--include-all', action='store_true', help='also convert articulations not placed on a pad')
@@ -392,6 +408,24 @@ def main(argv=None):
     return build_kit(artics, pad_override, args)
 
 
+def written_peak(a):
+    """Peak of the articulation's loudest hit as it will be written: summed to mono if it is a mono sound, and at
+    the output sample rate. Left + right hardly ever peak together, so a wide sound peaks lower in mono (3-10 dB)."""
+    mono = a.channels == 1
+    peaks = []
+    for h in a.hits:
+        folded = mono and h.a.ndim == 2 and h.a.shape[1] == 2
+        peaks.append(float(np.abs(h.a.mean(1)).max()) if folded else float(h.peak))
+    for i in sorted(range(len(peaks)), key=lambda i: -peaks[i])[:3]:
+        h = a.hits[i]
+        if h.sr and h.sr != PL.OUT_SR:         # resampling moves the peaks a little (48 kHz click at 44.1 kHz)
+            x = h.a.mean(1, keepdims=True) if mono and h.a.ndim == 2 and h.a.shape[1] == 2 else h.a
+            y, sr2 = to_out_sr(x, h.sr)
+            if sr2 == PL.OUT_SR:
+                peaks[i] = float(np.abs(y).max())
+    return max(max(peaks), 1e-9)
+
+
 def build_kit(artics, pad_override, args, log=print):
     """Choose layers/RR/tails within the memory budget and write Kits/Instruments/Samples.
     args needs: out, kit, budget, template, curve, vel_level, hat_closed_from, gain, include_all."""
@@ -411,10 +445,10 @@ def build_kit(artics, pad_override, args, log=print):
     # articulations sharing one (hi-hat openness levels) share that limit
     PL.OUT_SR = int(getattr(args, 'out_sr', 44100) or 44100)
     instruments = build_instruments(used_artics, pads, args.hat_closed_from,
-                                    int(getattr(args, 'hat_positions', 5) or 5))
+                                    int(getattr(args, 'hat_positions', 0) or 0) or None)
     dropped = [a for a in used_artics if getattr(a, 'dropped', False)]
     if dropped:
-        log('  Hi-hat: at most 5 pedal positions (closed + 4 open, like the factory hats) – left out: '
+        log(f"  Hi-hat: at most {getattr(args, 'hat_positions', 0)} pedal positions (setting on step 3) – left out: "
             + ', '.join(a.name for a in dropped))
         used_artics = [a for a in used_artics if not getattr(a, 'dropped', False)]
 
@@ -442,9 +476,19 @@ def build_kit(artics, pad_override, args, log=print):
                                                    if getattr(args, 'comp_restore', True) else ''))
 
     budget = int(args.budget * MiB)
-    used, ok = fit_budget(used_artics, budget)
+    used, ok = fit_budget(used_artics, budget, fill=not manual)
     if not ok:
         log(f'WARNING: even the smallest settings need {used / MiB:.1f} MiB (> {args.budget} MiB). Drop some articulations.')
+    if not manual and ok:
+        extra = [a for a in used_artics if a.level >= len(a.ladder) - len(getattr(a, 'fill_rungs', []))]
+        st = [a for a in used_artics if getattr(a, 'filled_stereo', False)]
+        if extra or st:
+            log(f'  Memory left after every sound reached its best setting: longer tails / more velocity layers for '
+                f'{len(extra)} sound(s)' + (f', stereo for {len(st)} sound(s) recorded in stereo' if st else ''))
+        free = (budget - used) / MiB
+        if free > 5:
+            log(f'  {free:.0f} MB left unused: the recordings hold nothing more to use (every sound has all its '
+                f'different samples and its whole decay). Record more velocities or allow stereo to use it.')
     if manual:
         short = sorted({a.role for a in used_artics if a.level < len(a.ladder) - 1})
         if short:
@@ -483,18 +527,13 @@ def build_kit(artics, pad_override, args, log=print):
         return {'plan': plan, 'used_mib': round(sum(p['mib'] for p in plan if not p['extra']), 1),
                 'budget_mib': args.budget}
 
-    # resampling moves the peaks a little (a 48 kHz click is not the same peak at 44.1 kHz): measure the loudest
-    # hits as they will be written, so the loudest sample still lands at 0 dBFS
+    # measure the loudest hits as they will be written (mono sum, output sample rate), so the loudest sample
+    # really lands at 0 dBFS
     for a in used_artics + extras:
-        for h in sorted(a.hits, key=lambda h: -h.peak)[:3]:
-            if h.sr and h.sr != PL.OUT_SR:
-                y, sr2 = to_out_sr(h.a, h.sr)
-                if sr2 == PL.OUT_SR:
-                    h.peak = float(np.abs(y).max())
-        a.max_peak = max(h.peak for h in a.hits)
+        a.out_peak = written_peak(a)
 
     # one gain for the whole kit (keeps the balance between drums, avoids clipping)
-    peak = max(max(h.peak for h in a.hits) for a in used_artics + extras) if used_artics + extras else 1.0
+    peak = max(a.out_peak for a in used_artics + extras) if used_artics + extras else 1.0
     target = float(getattr(args, 'kit_peak', 1.0))     # 0 dBFS, like the factory samples
     kit_gain = target / peak
     mode = getattr(args, 'levels', 'kit')
@@ -560,7 +599,7 @@ def build_kit(artics, pad_override, args, log=print):
             k += 1
         names_used.add(iname.lower())
         zones, paths, parts = [], [], []
-        g_inst = target / max(max(h.peak for h in a.hits) for a, *_ in inst['parts']) if per_inst else kit_gain
+        g_inst = target / max(a.out_peak for a, *_ in inst['parts']) if per_inst else kit_gain
         inst['gain_db'] = 20 * np.log10(g_inst)
         inst['mix_db'] = 20 * np.log10(kit_gain / g_inst)          # pad gain that brings back the kit balance
         for a, plo, phi, splash in inst['parts']:
@@ -584,13 +623,17 @@ def build_kit(artics, pad_override, args, log=print):
                     write_wav16(os.path.join(args.out, 'Samples', lib, iname, fname), audio, sr_out)
                     paths.append(':' + rel)
                     gain = 64 if args.gain == 'unity' else round(64 * 32767 / max(1, np.abs(audio).max() * 32767))
+                    flo, fhi = (hat_fades(plo, phi, getattr(args, 'hat_fade', 6))
+                                if inst['category'] == SF.CAT_HIHAT else (0, 0))
                     zones.append(SF.make_zone(len(paths) - 1, vlo, vhi, first_of_group=(k == 0), gain=gain,
-                                              pedal_lo=plo, pedal_hi=phi, splash=splash))
+                                              pedal_lo=plo, pedal_hi=phi, splash=splash, fade_lo=flo, fade_hi=fhi))
             nl, nr, tdb = a.ladder[a.level]
             parts.append({'articulation': a.name, 'role': a.role, 'renders': a.n_raw,
                           'distinct': getattr(a, 'distinct', len(a.hits)),
                           'layers': len(layers), 'rr_max': max(len(g) for g in layers), 'tail_db': tdb,
                           'channels': a.channels, 'pedal': [plo, phi], 'splash': splash,
+                          'blend': list(hat_fades(plo, phi, getattr(args, 'hat_fade', 6)))
+                                   if inst['category'] == SF.CAT_HIHAT else [0, 0],
                           'ram_mib': round(a.cost(a.level) / MiB, 2), 'source_mib': round(a.src_bytes / MiB, 2),
                           'velocity_ranges': ranges})
         lk = dict(level=90, decay=98, vel_level=args.vel_level)
@@ -694,6 +737,8 @@ def build_kit(artics, pad_override, args, log=print):
             + ('' if r['in_kit'] else '   [instrument only – not in the kit]'))
         for q in r['parts']:
             ped = f"  pedal {q['pedal'][0]}-{q['pedal'][1]}" if q['role'] in ('hihat', 'pedal') else ''
+            if q['role'] == 'hihat' and any(q.get('blend', [0, 0])):
+                ped += f" blend {q['blend'][0]}/{q['blend'][1]}"
             log(f"     {q['articulation']:38s} {q['layers']:2d} layers x up to {q['rr_max']} RR  tail {q['tail_db']} dB  "
                   f"{'stereo' if q['channels'] == 2 else 'mono  '}  {q['ram_mib']:6.2f} MiB  ({q['distinct']} different samples in {q['renders']} recordings){ped}")
     return summary

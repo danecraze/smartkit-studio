@@ -35,6 +35,9 @@ VIEW             The Simple | Advanced switch at the top (or the View menu). Sim
                  "Code (5 letters)" if a name was read wrong. Remove takes a source out (files are not touched).
 2 Sounds & pads With Superior Drummer / EZdrummer the instruments and articulations are read from
                  the plugin itself; other plugins: every note in the "notes" box is tried.
+                 To check sounds in the plugin while you work here, choose "Kit chosen – keep the plugin
+                 window open" in the small SmartKit box: the window stays open and its drums can be
+                 clicked. "Open / Close plugin window" is on this step too.
                  Columns: "sound in the plugin" = articulation · drum name (SD3 code), and the
                  Strike instrument name = 5-letter code + drum name, max 26 plain characters, e.g.
                  SNRRO_6.5x14 TamaBellBr80s, RIDBW_22 Agop Mantra, SNRHDMU_6.5x14 TamaBellBr80 (2 sounds).
@@ -101,11 +104,19 @@ VIEW             The Simple | Advanced switch at the top (or the View menu). Sim
                  Levels: keep the kit balance, or maximise every instrument (0 dBFS each, like the
                  factory samples).
                  Empty pad zones (crash bow, ride edge/bell, drum rims) can play their partner.
-                 Hi-hat closed at 127 = factory pedal layout (…/67-90/91-126/127). Every hi-hat gets at
-                 most 5 pedal positions (closed + 4 open, like the factory hats).
+                 Hi-hat closed at 127 = factory pedal layout (…/67-90/91-126/127). Every hi-hat keeps every
+                 opening the plugin has (or 5 like the factory hats: setting on step 3, Sound).
+                 Memory left after every sound reached its best setting goes to whole decays,
+                 stereo (sounds recorded in stereo) and more velocity layers.
+                 Hi-hat blend between openings (default 6, like the factory hats): neighbouring
+                 openings overlap by that many pedal steps and the module fades between them, so
+                 the hat opens smoothly instead of jumping sample to sample. Closed stays crisp.
+                 0 = hard switch (how SmartKit 0.26 and older built hats).
                  Sample rate: 44.1 kHz (default, the plugin's own rate) or 48 kHz (like the factory).
                  Stereo position: centred samples + the plugin's left/right on the pad pan (default),
                  exactly as the plugin plays it, or centred (pan 0).
+                 Mono PA kit: one tick for a mono PA or one speaker – every sound summed to mono, pads
+                 centred, half the memory per sample. Untick to get your stereo settings back.
                  Memory planner mode: Auto (SmartKit decides) or Semi-auto (you set velocity layers,
                  round robins and tail dB per type; lowered by priority only if the kit does not fit).
                  Plugin start-up wait: SmartKit checks for sound itself, so 15 s is enough.

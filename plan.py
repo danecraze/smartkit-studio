@@ -204,8 +204,10 @@ class Artic:
 
     @property
     def ladder(self):
-        """The memory planner's rungs for this type of sound (semi-auto: the user's own per type)."""
-        return getattr(self, 'ladder_override', None) or ROLE_LADDER.get(self.role, LADDER)
+        """The memory planner's rungs for this type of sound (semi-auto: the user's own per type), plus the
+        'fill' rungs once every sound has reached its type's best setting and memory is left (fit_budget)."""
+        base = getattr(self, 'ladder_override', None) or ROLE_LADDER.get(self.role, LADDER)
+        return base + getattr(self, 'fill_rungs', [])
 
     # -------- layer / round-robin selection
     def select(self, n_layers, n_rr):
@@ -348,17 +350,21 @@ class Artic:
         return r
 
     def cost(self, level):
-        if (level, self.channels) in self._cost:
-            return self._cost[(level, self.channels)]
-        self._cost[(level, self.channels)] = c = self._cost_calc(level)
-        return c
+        return self.cost_as(level, self.channels)
 
-    def _cost_calc(self, level):
+    def cost_as(self, level, channels):
+        key = (self.ladder[level], channels)               # by rung, so fill rungs added later stay correct
+        if key not in self._cost:
+            self._cost[key] = self._cost_calc(level, channels)
+        return self._cost[key]
+
+    def _cost_calc(self, level, channels=None):
         n_layers, n_rr, tail_db = self.ladder[level]
+        channels = self.channels if channels is None else channels
         total = 0
         for g in self.select(n_layers, n_rr):
             for h in g:
-                total += sample_ram_bytes(out_frames(self.trim_frames(h, tail_db), h.sr), self.channels)
+                total += sample_ram_bytes(out_frames(self.trim_frames(h, tail_db), h.sr), channels)
         return total
 
     def render(self, level):
@@ -416,14 +422,65 @@ def velocity_ranges(layers, curve=1.0, by_vel=False):
     return ranges
 
 
-def fit_budget(artics, budget_bytes, start_level=0):
+# the most velocity layers a type may get from left-over memory (hi-hats stay at 5 per pedal position)
+FILL_MAX_LAYERS = {'hihat': 5, 'kick': 10, 'tom': 12, 'snare': 24, 'rim': 8, 'pedal': 8, 'crash': 8, 'ride': 10}
+
+
+def fill_rungs(a, layers=False):
+    """Rungs past a type's best setting, used only when memory is left over: the tails first (down to -96 dB,
+    i.e. the whole recorded decay); with layers=True also more velocity layers (round robins stay as the type has
+    them – toms keep few), up to FILL_MAX_LAYERS and the different samples the plugin really has."""
+    base = getattr(a, 'ladder_override', None) or ROLE_LADDER.get(a.role, LADDER)
+    nl, nr, tail = base[-1]
+    out = []
+    t = tail
+    while t > -96:
+        t = max(-96, t - 6)
+        out.append((nl, nr, t))
+    if layers:
+        most = min(FILL_MAX_LAYERS.get(a.role, 8), max(nl, getattr(a, 'distinct', len(a.hits)) // max(nr, 1)))
+        while nl < most:
+            nl = min(most, nl + 2)
+            out.append((nl, nr, t))
+    return out
+
+
+STEREO_ORDER = {'crash': 0, 'ride': 1, 'hihat': 2, 'tom': 3, 'snare': 4, 'kick': 5}
+
+
+def fit_budget(artics, budget_bytes, start_level=0, fill=False):
     """Greedy: start everything at the lowest rung, then keep buying the upgrade with the
-    best (weighted quality gain / extra bytes) until the budget is used."""
+    best (weighted quality gain / extra bytes) until the budget is used.
+    fill=True: when every sound has reached its type's best setting and memory is still left, keep going in this
+    order – longer tails, stereo for sounds recorded in stereo that were made mono only to save memory
+    (a.stereo_fill), then more velocity layers (fill_rungs)."""
     for a in artics:
         a.level = start_level
+        a.fill_rungs = []
+        if getattr(a, 'filled_stereo', False):           # a stereo upgrade of an earlier plan: start mono again
+            a.channels, a.filled_stereo = 1, False
     used = sum(a.cost(a.level) for a in artics)
     if used > budget_bytes:
         return used, False
+    used = _climb(artics, budget_bytes, used)
+    if fill:
+        can = [a for a in artics if a.weight > 0 and not getattr(a, 'ladder_override', None)]
+        for a in can:
+            a.fill_rungs = fill_rungs(a)                  # 1) whole decays
+        used = _climb(artics, budget_bytes, used)
+        for a in sorted((a for a in artics if getattr(a, 'stereo_fill', False) and a.channels == 1),
+                        key=lambda a: (STEREO_ORDER.get(a.role, 9), -a.weight)):
+            extra = a.cost_as(a.level, 2) - a.cost(a.level)   # 2) stereo where it was recorded in stereo
+            if used + extra <= budget_bytes:
+                a.channels = 2; used += extra
+                a.filled_stereo = True
+        for a in can:
+            a.fill_rungs = fill_rungs(a, layers=True)     # 3) more velocity layers
+        used = _climb(artics, budget_bytes, used)
+    return used, True
+
+
+def _climb(artics, budget_bytes, used):
     while True:
         best = None
         for a in artics:
@@ -444,4 +501,4 @@ def fit_budget(artics, budget_bytes, start_level=0):
             break
         _, a, d = best
         a.level += 1; used += d
-    return used, True
+    return used

@@ -54,16 +54,18 @@ CAT_NORMAL, CAT_HIHAT = 0, 3
 
 
 def make_zone(sample_index, vel_lo, vel_hi, first_of_group=True, gain=64,
-              pedal_lo=0, pedal_hi=127, splash=0, level=99):
+              pedal_lo=0, pedal_hi=127, splash=0, level=99, fade_lo=0, fade_hi=0):
     """28-byte zone record. Constant bytes copied from SDSE/factory files.
     +0 u16 sample, +2 level, +3/+4 velocity, +5/+6 note range (0..127),
-    +7 0xFE, +10/+11 hi-hat pedal range, +17 splash flag, +18 u16 gain (64 = unity),
+    +7 0xFE, +10/+11 hi-hat pedal range, +12/+13 hi-hat blend width (pedal steps) at the low / high edge of
+    that range (0 = hard switch; the module fades equal-power across the edge), +17 splash flag, +18 u16 gain (64 = unity),
     +25 3 = first zone of a round-robin group, 1 = following zones."""
     z = bytearray(28)
     struct.pack_into('<H', z, 0, sample_index)
     z[2] = level; z[3] = vel_lo; z[4] = vel_hi
     z[5] = 0; z[6] = 0x7F; z[7] = 0xFE
     z[10] = pedal_lo; z[11] = pedal_hi
+    z[12] = max(0, min(127, int(fade_lo))); z[13] = max(0, min(127, int(fade_hi)))
     z[17] = splash
     struct.pack_into('<H', z, 18, max(1, min(65535, int(gain))))
     z[25] = 3 if first_of_group else 1

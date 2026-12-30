@@ -296,6 +296,26 @@ def test_themed_popups_and_plugin_panel(tmp_path, monkeypatch):
         app.editor_before = None
         app.editor_closed(None)
         assert app.panel is None and not app.editor_cancel
+
+        # 0.25: a plugin whose window can stay open offers 'keep the plugin window open'
+        calls = []
+        app.host.editor_open = True
+        app.host.plugin = types.SimpleNamespace(modal_editor=False)
+        app.host.save_state = lambda path: calls.append('save')
+        app.host.get_state = lambda: b''
+        monkeypatch.setattr(app, 'wait_ready', lambda: calls.append('ready'))
+        app.editor_ev = threading.Event()
+        app.plugin_panel()
+        buttons = [w for w in app.panel.winfo_children()[0].winfo_children() if isinstance(w, A.ttk.Button)]
+        keep = [b for b in buttons if 'keep' in str(b.cget('text'))]
+        assert len(buttons) == 3 and len(keep) == 1
+        keep[0].invoke()                           # Kit chosen – keep the window open
+        assert app.panel is None and not app.editor_ev.is_set()      # the plugin window is NOT closed
+        assert calls == ['save', 'ready'] and app.kept_open
+        app.host.editor_open = False                # later the user closes it: no second sound check
+        app.editor_closed(None)
+        assert calls == ['save', 'ready', 'save'] and not app.kept_open
+        assert 'Open plugin window' in str(app.btn_editor2.cget('text'))
     finally:
         app.destroy()
 

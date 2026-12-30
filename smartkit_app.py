@@ -27,7 +27,7 @@ if sys.platform == 'win32':                     # own taskbar entry (with SmartK
 from analyse import load_articulation, dedupe, read_wav, measure, guess_role
 from plan import Artic, WEIGHT, MANUAL_DEFAULT
 
-VERSION = '0.23'
+VERSION = '0.29'
 PROJECTS = os.path.join(HERE, 'Projects')
 PRESETS = os.path.join(HERE, 'Presets')
 SETTINGS_DIR = os.path.join(HERE, 'Settings')
@@ -82,6 +82,7 @@ COMP_MODES = ['Off – even, consistent layers', 'More layers for the hard hits'
 AUDIO_DEFAULT, AUDIO_OFF = 'Windows default output', 'off (silent)'
 LEVEL_MODES = ['Keep the kit balance', 'Every instrument at full level', "Full level, pads keep the plugin's mix"]
 FILL_MODES = ['play the partner zone', 'stay silent']
+HATPOS_MODES = ['Every opening the plugin has', '5 – like the factory hats']
 # settings saved by older versions (long option texts) → today's names
 _OLD = {
     'srate': ["44.1 kHz (the plugin's own rate, ~8 % smaller)", '48 kHz (like the factory samples)'],
@@ -192,6 +193,36 @@ STEP_DETAIL = {
              "output folder.\n\nWhen the card goes back into the module it re-reads the user kits, which takes a "
              "moment.",
 }
+
+
+HAT_SURFACE = {'B': 0, 'L': 1, 'E': 2, 'P': 3}           # bow (tip), bell, edge, pedal
+HAT_STEP = {'TT': -2, 'CL': -1, 'MN': 0}                  # tight, closed, open min … then open 1, 2, 3 …
+
+
+def art_order(r):
+    """Sort key inside an instrument: hi-hats in playing order – bow tight, closed, open 1 … 5, then the bell,
+    the edge (closed, open 1 … 5), the pedal chick and the foot splash. Other sounds keep their MIDI-note order."""
+    if r.get('role') not in ('hihat', 'pedal'):
+        return (0, 0, 0)
+    code = str(r.get('sfx') or str(r.get('name', '')).split('_')[0]).upper()
+    pads = ' '.join(r.get('pads', []))
+    if not code.startswith('HH') or len(code) < 3:
+        m = re.search(r'H1([BEF]) (closed|open|chick|splash)\s*(\d*)', pads)       # fall back to the hat pad slot
+        if not m:
+            return (1, 9, 0)
+        surf = {'B': 0, 'E': 2, 'F': 3}[m.group(1)]
+        step = {'closed': -1, 'chick': -1, 'splash': 9}.get(m.group(2), int(m.group(3) or 1))
+        return (1, surf, step)
+    surf = 3 if r.get('role') == 'pedal' else HAT_SURFACE.get(code[2], 4)
+    rest = code[3:]
+    if surf == 3:
+        step = 9 if rest.startswith('SP') else -1                             # chick first, foot splash last
+    elif rest in HAT_STEP:
+        step = HAT_STEP[rest]
+    else:
+        m = re.search(r'(\d+)', rest)
+        step = int(m.group(1)) if m else 5
+    return (1, surf, step)
 
 
 def kit_layout(raw):
@@ -348,14 +379,15 @@ class App(tk.Tk):
         return os.path.join(PROJECTS, safe_name(self.v_kit.get()))
 
     def save_settings(self):
-        keys = ['plugin', 'kit', 'notes', 'vstep', 'reps', 'budget', 'curve', 'gain', 'hat', 'out',
+        keys = ['plugin', 'kit', 'notes', 'vstep', 'reps', 'budget', 'curve', 'gain', 'hat', 'hat_fade', 'out',
                 'template', 'extra_mb', 'levels', 'fill_empty', 'loadwait', 'inst_only', 'folders',
-                'comp', 'comp_db', 'srate', 'stpos', 'memmode']
+                'comp', 'comp_db', 'srate', 'stpos', 'memmode', 'hatpos']
         d = {k: getattr(self, 'v_' + k).get() for k in keys if hasattr(self, 'v_' + k)}
         if hasattr(self, 'v_prio'):
             d['priority'] = {r: v.get() for r, v in self.v_prio.items()}
             d['stereo_by_type'] = {r: v.get() for r, v in self.v_ster.items()}
             d['manual'] = {r: [v.get() for v in vs] for r, vs in self.v_manual.items()}
+        if self.st.get('before_mono_pa'): d['before_mono_pa'] = self.st['before_mono_pa']
         d['load_seconds'] = self.st.get('load_seconds', 70)
         d['folders_v10'] = True
         d['comp_v18'] = True
@@ -1225,7 +1257,7 @@ class App(tk.Tk):
             self.editor_before = self.host.get_state()     # for Cancel: put the kit back as it was
         except Exception:
             self.editor_before = None
-        self.btn_editor.configure(text='Close plugin window (kit chosen)')
+        self.set_editor_buttons(True)
         if getattr(self.host.plugin, 'modal_editor', False):
             self.status.set('Plugin window open – choose your kit (this plugin plays no sound in SmartKit while the '
                             'window is open). Close it (or press the button again) when the kit has loaded.')
@@ -1259,28 +1291,75 @@ class App(tk.Tk):
         btns = [ttk.Button(f, text='✔  Kit chosen – back to SmartKit', style='Accent.TButton',
                            command=lambda: finish(False)),
                 ttk.Button(f, text='Cancel – close without changes', command=lambda: finish(True))]
-        btns[0].pack(fill='x'); btns[1].pack(fill='x', pady=(6, 0))
+        if not modal:                                     # the window can stay open while SmartKit works
+            btns.insert(1, T.tip(ttk.Button(f, text='✔  Kit chosen – keep the plugin window open',
+                                            command=self.keep_editor_open),
+                                 'SmartKit lists the sounds on step 2 while the plugin window stays open, so you '
+                                 'can click its drums to check that each sound and pad is right.'))
+        for i, b in enumerate(btns):
+            b.pack(fill='x', pady=(6 if i else 0, 0))
         w.protocol('WM_DELETE_WINDOW', lambda: finish(True))
         w.update_idletasks()
         w.geometry(f'+{w.winfo_screenwidth() - w.winfo_reqwidth() - 40}+60')
         w.deiconify(); T.title_bar(w); T.app_icon(w)
 
-    def close_plugin_panel(self):
+    def close_plugin_panel(self, raise_main=True):
         w, self.panel = getattr(self, 'panel', None), None
         if w is not None:
             try:
                 w.destroy()
             except tk.TclError:
                 pass
+        if not raise_main:
+            return
         try:                                               # back to SmartKit
             self.deiconify(); self.lift(); self.focus_force()
             self.attributes('-topmost', True); self.after(300, lambda: self.attributes('-topmost', False))
         except tk.TclError:
             pass
 
+    def set_editor_buttons(self, is_open):
+        self.btn_editor.configure(text='Close plugin window (kit chosen)' if is_open else 'Open plugin window (choose kit)')
+        if hasattr(self, 'btn_editor2'):
+            self.btn_editor2.configure(text='Close plugin window' if is_open else 'Open plugin window')
+
+    def keep_editor_open(self):
+        """Kit chosen, but the plugin window stays open: SmartKit reads the kit and goes on to step 2, where its
+        drums can still be clicked in the plugin window to check each sound and pad."""
+        self.close_plugin_panel(raise_main=False)
+        self.kept_open = True
+        os.makedirs(self.project_dir(), exist_ok=True)
+        try:
+            self.host.save_state(os.path.join(self.project_dir(), 'plugin_state.bin'))
+        except Exception as e:
+            self.log(f'Could not save the kit settings: {e}')
+        self.layout = []
+        self.read_layout()
+        self.kept_layout = [a.get('code') for a in self.layout]
+        self.refresh_project_buttons()
+        self.status.set('Plugin window stays open – click its drums to check each sound. Close it with "Close '
+                        'plugin window" (step 1 or 2) when you are done.')
+        self.wait_ready()
+
     def editor_closed(self, err):
-        self.btn_editor.configure(text='Open plugin window (choose kit)')
+        self.set_editor_buttons(False)
         self.close_plugin_panel()
+        if getattr(self, 'kept_open', False) and not getattr(self, 'editor_cancel', False) and err is None:
+            # the kit was already read when the window was kept open: only check whether it changed since
+            self.kept_open = False
+            try:
+                self.host.save_state(os.path.join(self.project_dir(), 'plugin_state.bin'))
+            except Exception as e:
+                self.log(f'Could not save the kit settings: {e}')
+            self.layout = []
+            self.read_layout()
+            if [a.get('code') for a in self.layout] != getattr(self, 'kept_layout', None):
+                self.status.set('Plugin window closed – the kit changed in the plugin: press Find sounds on step 2.')
+                self.log('The kit changed while the plugin window was open – press Find sounds to update the list.')
+            else:
+                self.status.set('Plugin window closed.')
+            return
+        self.kept_open = False
         if getattr(self, 'editor_cancel', False):
             self.editor_cancel = False
             before = getattr(self, 'editor_before', None)
@@ -1343,7 +1422,7 @@ class App(tk.Tk):
                 f"These sounds can't be recorded while Superior Drummer's MIDI In / E-drum map "
                 f"\"{ed.get('name')}\" is on, because it sends their notes to other sounds:\n\n{names}\n\n"
                 "To get them: open the plugin window, set Settings → MIDI In/E-Drums to the default (no "
-                "e-drum preset), press 'Kit loaded – continue', then Find sounds again.")))
+                "e-drum preset), press 'Kit chosen – back to SmartKit', then Find sounds again.")))
 
     def do_restore(self):
         if not self.need_plugin(): return
@@ -1365,7 +1444,7 @@ class App(tk.Tk):
         def job():
             t = time.time()
             ok = self.host.sound_check(probe_note, log=self.log, cancel=lambda: self.cancel_flag)
-            if not ok and self.host.player == 'pedalboard':
+            if not ok and self.host.player == 'pedalboard' and not self.host.editor_open:
                 self.log('No sound with the first plugin player – trying the second one (DawDreamer) …')
                 self.q.put(('status', 'No sound yet – trying the second plugin player …'))
                 try:
@@ -1391,7 +1470,7 @@ class App(tk.Tk):
                 self.log('No sound from the plugin: tried MIDI channels 1 and 10, fast and real-time playback.')
                 self.after(100, lambda: messagebox.showwarning('SmartKit', (
                     'The plugin loaded but makes no sound in SmartKit.\n\nOpen the plugin window (step 1), check '
-                    'that a kit is loaded and plays when you click a drum, press "Kit loaded – continue", then try '
+                    'that a kit is loaded and plays when you click a drum, press "Kit chosen" in the small SmartKit box, then try '
                     'Find sounds again. The kit layout is still listed if SmartKit could read it.')))
             self.nb.select(1)                          # on to step 2
             if not self.rows and (ok or self.layout):
@@ -1407,6 +1486,9 @@ class App(tk.Tk):
               "Lists the plugin's sounds (and the sounds of your sample sources).").pack(side='left')
         T.tip(ttk.Button(b, text='▶  Play', command=self.play_sel), 'Plays the selected sound (or press Space).'
               ).pack(side='left', padx=(8, 0))
+        self.btn_editor2 = ttk.Button(b, text='Open plugin window', command=self.do_editor)
+        T.tip(self.btn_editor2, "The plugin's own window: click its drums to check that each sound and pad is "
+                                'right. It can stay open while you work here.').pack(side='left', padx=(8, 0))
         ttk.Separator(b, orient='vertical').pack(side='left', fill='y', padx=12, pady=4)
         T.tip(ttk.Button(b, text='Suggest pads', command=self.auto_pads),
               'Gives every sound a Strike pad by its name and type (kick → Kick, crash 1 edge → Crash 1 edge …). '
@@ -1439,7 +1521,8 @@ class App(tk.Tk):
                           ('pads', 150, 'Strike pad – layer A'), ('padsb', 130, 'layer B'), ('ring', 64, 'ring (s)'),
                           ('level', 76, 'level (dB)'), ('notes', 84, 'MIDI notes')]:
             tr.heading(c, text=txt); tr.column(c, width=w, anchor='w', stretch=(c in ('full', 'name', 'pads', 'padsb')))
-        ysb = ttk.Scrollbar(tf, orient='vertical', command=tr.yview); tr.configure(yscrollcommand=ysb.set)
+        ysb = ttk.Scrollbar(tf, orient='vertical', command=tr.yview)
+        tr.configure(yscrollcommand=lambda a, b: (ysb.set(a, b), self.after_idle(self.group_lines)))
         ysb.pack(side='right', fill='y'); tr.pack(side='left', fill='both', expand=True)
         tr.bind('<Button-1>', self.on_click)
         tr.bind('<Double-1>', self.on_double)
@@ -1451,6 +1534,31 @@ class App(tk.Tk):
                                     text='No sounds yet.\n\nLoad a plugin and choose a kit on step 1, then press '
                                          'Find sounds –\nor add a sample folder on step 1.')
         self.view_hooks.append(self.tree_columns)
+
+    def group_lines(self):
+        """A faint line above each instrument group, so the instruments stand apart (ttk draws no row lines)."""
+        tr = getattr(self, 'tree', None)
+        if tr is None:
+            return
+        lines = self.__dict__.setdefault('_group_lines', [])
+        try:
+            w = tr.winfo_width()
+            ys = []
+            for gid in tr.get_children()[1:]:
+                box = tr.bbox(gid)
+                if box:
+                    ys.append(box[1])
+        except tk.TclError:
+            return
+        while len(lines) < len(ys):
+            lines.append(tk.Frame(tr, height=1, highlightthickness=0, bd=0))
+        for ln, y in zip(lines, ys):
+            ln.configure(background=T.C['border'])
+            ln.place(x=0, y=y, width=w, height=1)
+        for ln in lines[len(ys):]:
+            ln.place_forget()
+        if getattr(self, 'tree_empty', None) is not None and not self.rows:
+            self.tree_empty.lift()
 
     def tree_columns(self):
         simple = ('use', 'full', 'name', 'type', 'pads', 'padsb')
@@ -1570,7 +1678,8 @@ class App(tk.Tk):
         rank = {}                                    # drum order: kick, snare, toms, hi-hat, cymbals …
         for r in self.rows.values():
             rank[r['group']] = min(rank.get(r['group'], 99), ROLES.index(r['role']) if r['role'] in ROLES else 98)
-        for key, r in sorted(self.rows.items(), key=lambda kv: (rank[kv[1]['group']], kv[1]['group'], kv[1]['note'])):
+        for key, r in sorted(self.rows.items(), key=lambda kv: (rank[kv[1]['group']], kv[1]['group'],
+                                                                art_order(kv[1]), kv[1]['note'])):
             g = r['group']
             if g not in groups:
                 gid = 'g|' + g
@@ -1585,6 +1694,7 @@ class App(tk.Tk):
         else:
             self.tree_empty.place(relx=0.5, rely=0.45, anchor='center')
             self.after(150, self.tree_empty.lift)
+        self.after_idle(self.group_lines)
 
     def row_values(self, r):
         star = lambda f: '*' if f in r.get('auto', []) else ''
@@ -1923,12 +2033,13 @@ class App(tk.Tk):
             else:
                 slot = None
             if slot: put(r, slot)
-        # at most 5 pedal positions per hi-hat (closed + 4 open, like the factory hats): spread the openings
+        # 'Hi-hat pedal positions: 5' (step 3): closed + 4 openings, spread out; default: every opening
+        lim = self.hat_positions()
         for surf in ('H1B', 'H1E'):
             opens = sorted((int(p.rsplit(' ', 1)[1]), p, r) for r in rows if 'pads' in r.get('auto', [])
                            for p in r['pads'] if p.startswith(surf + ' open'))
-            if len(opens) > 4:
-                keep = set(SK.spread_pick(len(opens), 4))
+            if lim and len(opens) > lim - 1:
+                keep = set(SK.spread_pick(len(opens), lim - 1))
                 for i, (_, p, r) in enumerate(opens):
                     if i not in keep:
                         r['pads'] = [x for x in r['pads'] if x != p]
@@ -2026,11 +2137,23 @@ class App(tk.Tk):
                   "Centred, pan like the plugin: samples are centred and the plugin's left/right goes on the pad's "
                   'Pan – change it on the module like Level.\nExactly like the plugin: stereo samples keep their own '
                   "left/right (mono samples get the plugin's pan).\nCentred, pan 0: everything in the middle.")
+        self.v_monopa = tk.BooleanVar(value=False)
+        self.monopa_cb = ttk.Checkbutton(f, text='Mono PA kit', variable=self.v_monopa, command=self.mono_pa_clicked)
+        i = f._row; f._row += 1
+        self.monopa_cb.grid(row=i, column=1, sticky='w', pady=3)
+        T.info(f, 'For playing through a mono PA or one speaker. Every sound is summed to mono (left + right '
+                  'averaged, nothing is lost) and all pads sit in the middle, so nothing drops out if only one output '
+                  'is connected. Mono samples use half the memory, which goes to more velocity layers and round '
+                  'robins.\nUntick to get your earlier stereo settings back.').grid(row=i, column=2, sticky='w',
+                                                                                  padx=(6, 0))
         self.srow(f, 'Levels', 'levels', LEVEL_MODES[0], LEVEL_MODES,
                   'Keep the kit balance: one gain for the whole kit, the loudest sample at full level.\n'
                   'Every instrument at full level: each instrument as loud as possible on its own.\n'
                   "Full level, pads keep the plugin's mix: samples at full level and the kit's pad levels set the "
                   "balance the plugin had (loudest pad 99).")
+        self.srow(f, 'Hi-hat pedal positions', 'hatpos', HATPOS_MODES[0], HATPOS_MODES,
+                  "Every opening the plugin has (Superior Drummer: closed + open 1-5), or 5 like the factory "
+                  'hats (closed + 4 openings, spread out).')
         self.srow(f, 'Compressed sounds', 'comp', COMP_MODES[0], COMP_MODES,
                   'For plugins whose loudness stops rising at the hard hits. Off: velocity layers follow the plugin '
                   'evenly (recommended). The other choices add layers for the hard hits.', adv=True)
@@ -2070,6 +2193,11 @@ class App(tk.Tk):
                   "Memory for sounds built as instruments only (not in the kit). 0 = the same as the kit's sounds.")
         self.srow(f, 'Hi-hat closed at pedal value', 'hat', '127', None,
                   '127 = the factory layout (closed only when the pedal is fully down).')
+        self.srow(f, 'Hi-hat blend between openings', 'hat_fade', '6', None,
+                  'How many pedal steps two neighbouring openings overlap, so the hat opens smoothly instead of '
+                  'jumping from one sample to the next. 6 = like the factory hats (closed stays crisp). '
+                  '0 = hard switch (SmartKit 0.26 and older). Bigger = smoother, but two samples play at once '
+                  'in the overlap.')
         self.srow(f, 'Kit settings copied from (.skt)', 'template', os.path.join(HERE, 'template.skt'), 'file',
                   'A Strike kit file whose settings (effects, triggers …) the new kit starts from.')
 
@@ -2117,6 +2245,9 @@ class App(tk.Tk):
                 w.configure(state=st)
             self.mem_table_view()
         self.v_memmode.trace_add('write', mode_changed)
+        for v in [self.v_stpos, *self.v_ster.values()]:      # the 'Mono PA kit' tick follows the settings
+            v.trace_add('write', lambda *_: self.v_monopa.set(self.is_mono_pa()))
+        self.v_monopa.set(self.is_mono_pa())
         self.view_hooks.append(self.mem_table_view)
         mode_changed()
 
@@ -2140,6 +2271,25 @@ class App(tk.Tk):
             tv.column(c, width=heads[c][1], anchor='w' if c in ('name', 'type') else 'e', stretch=(c == 'name'))
         tv.pack(fill='x')
         T.column_lines(tv)
+
+    def is_mono_pa(self):
+        return (self.v_stpos.get() == STEREO_POS_MODES[2]
+                and all(v.get() == 'mono' for v in self.v_ster.values()))
+
+    def mono_pa_clicked(self):
+        """'Mono PA kit': every type mono + pads centred. Unticking brings back the settings from before."""
+        if self.v_monopa.get():
+            self.st['before_mono_pa'] = {'stpos': self.v_stpos.get(),
+                                         'stereo': {r: v.get() for r, v in self.v_ster.items()}}
+            stpos, ster = STEREO_POS_MODES[2], {}
+        else:
+            old = self.st.get('before_mono_pa') or {}
+            stpos = old.get('stpos', STEREO_POS_MODES[0])
+            ster = old.get('stereo') or {r: DEFAULT_STEREO.get(r, 'mono') for r in self.v_ster}
+        for r, v in self.v_ster.items():
+            v.set(ster.get(r, 'mono'))
+        self.v_stpos.set(stpos)
+        self.save_settings()
 
     def mem_table_view(self):
         if self.advanced() or self.semi_auto():
@@ -2166,6 +2316,11 @@ class App(tk.Tk):
             self.v_prio[r].set(f'{WEIGHT.get(r, 0.4) * 10:g}'); self.v_ster[r].set(DEFAULT_STEREO.get(r, 'mono'))
             for v, x in zip(self.v_manual[r], MANUAL_DEFAULT.get(r, MANUAL_DEFAULT['other'])):
                 v.set(str(x))
+
+    def hat_positions(self):
+        """0 = keep every hi-hat opening the plugin has, else the most pedal positions per hi-hat."""
+        v = self.v_hatpos.get() if hasattr(self, 'v_hatpos') else HATPOS_MODES[0]
+        return 5 if v == HATPOS_MODES[1] else 0
 
     def semi_auto(self):
         return hasattr(self, 'v_memmode') and self.v_memmode.get() == MEM_MODES[1]
@@ -2592,6 +2747,7 @@ class App(tk.Tk):
         opts = types.SimpleNamespace(out=out, kit=kit, budget=float(self.v_budget.get() or 196),
                                      template=self.v_template.get().strip() or None, curve=float(self.v_curve.get() or 1),
                                      vel_level=0, hat_closed_from=int(self.v_hat.get() or 127),
+                                     hat_fade=int(self.v_hat_fade.get() or 0) if hasattr(self, 'v_hat_fade') else 6,
                                      gain=self.v_gain.get(), include_all=False, auto_pads=False, pads_b={},
                                      extras=[], extra_mb=float(self.v_extra_mb.get() or 0),
                                      levels={LEVEL_MODES[1]: 'instrument', LEVEL_MODES[2]: 'mix'}.get(self.v_levels.get(), 'kit'),
@@ -2605,7 +2761,7 @@ class App(tk.Tk):
                                      out_sr=48000 if self.v_srate.get().startswith('48') else 44100,
                                      stereo_pos=STEREO_POS_KEYS.get(self.v_stpos.get(), 'centre_pan'),
                                      memory_mode='semi' if self.semi_auto() else 'auto',
-                                     manual=self.manual_settings(), hat_positions=5)
+                                     manual=self.manual_settings(), hat_positions=self.hat_positions())
         opts.layer_by_role, opts.pad_settings, opts.kit_fx = self.strike_options()
         weights = {r: self.type_weight(r) for r in ROLES}
         stereo = {r: self.v_ster[r].get() for r in ROLES}
@@ -2638,6 +2794,7 @@ class App(tk.Tk):
                 wide = np.median([h.side for h in hits]) > 0.15
                 mode = stereo.get(role, 'mono')
                 a.channels = 2 if (hits[0].a.shape[1] == 2 and (mode == 'stereo' or (mode == 'stereo if wide' and wide))) else 1
+                a.stereo_fill = hits[0].a.shape[1] == 2 and mode != 'mono'   # stereo if memory is left over
                 a.n_raw, a.src_bytes = n0, src
                 return a
 

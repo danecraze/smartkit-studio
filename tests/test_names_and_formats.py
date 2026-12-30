@@ -169,3 +169,19 @@ def test_dawdreamer_player_helper(tmp_path, monkeypatch):
         assert a is not None and a.shape[1] == 2
     finally:
         p.close()
+
+
+def test_hihats_sort_in_playing_order():
+    """Sounds & pads: hi-hat articulations listed bow closed → opens → edge closed → opens → pedal, not by MIDI note."""
+    import random
+    from smartkit_app import art_order
+    want = ['HHBTT', 'HHBCL', 'HHBO1', 'HHBO2', 'HHBO3', 'HHBO4', 'HHBO5', 'HHLCL',
+            'HHETT', 'HHECL', 'HHEMN', 'HHEO1', 'HHEO2', 'HHEO3', 'HHEO4', 'HHPCL', 'HHPSP']
+    rows = [dict(sfx=c, role='pedal' if c.startswith('HHP') else 'hihat', name=c + '_Hats', pads=[]) for c in want]
+    random.Random(3).shuffle(rows)
+    assert [r['sfx'] for r in sorted(rows, key=art_order)] == want
+    # no code: the hat pad slot decides
+    slots = ['H1B closed', 'H1B open 1', 'H1B open 3', 'H1E closed', 'H1E open 2', 'H1F chick', 'H1F splash']
+    rows = [dict(role='hihat', name='x', pads=[p]) for p in reversed(slots)]
+    assert [r['pads'][0] for r in sorted(rows, key=art_order)] == slots
+    assert art_order(dict(role='snare', name='SNRHD_x')) < art_order(dict(role='hihat', sfx='HHBCL'))

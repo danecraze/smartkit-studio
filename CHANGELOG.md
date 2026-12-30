@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.29 – memory planner fixes
+- **The whole memory is used.** Before, every type stopped at its best setting (e.g. snare 16 × 5, toms 10 × 3,
+  hi-hat 5 layers) and the rest of the memory stayed empty – a kit with mono cymbals could stop near 120 of
+  190 MB. Now, in Auto mode, left-over memory goes to: 1) the whole decay of every sound (tails to -96 dB),
+  2) stereo for sounds recorded in stereo that were made mono only to save memory (cymbals first; types set to
+  'mono' stay mono), 3) more velocity layers, up to the different samples the plugin has (hi-hats stay at 5 per
+  pedal position; round robins stay as they were). The log says what the left-over memory was used for, and
+  when memory is still unused because the recordings hold nothing more.
+- **Hi-hat openings are no longer left out.** From 0.21 to 0.28 a hi-hat kept at most 5 pedal positions (closed + 4
+  open), so Superior Drummer's open 3 was dropped. Now every opening the plugin has is kept. New setting on step
+  3 (Sound): "Hi-hat pedal positions" – every opening (default) or 5 like the factory hats.
+## 0.28
+- **A failed sample write no longer stops the build straight away.** Writing to an SD card (or through the module's
+  USB) can be refused for a moment; SmartKit now tries each file up to 4 times (about 7 s). If it still fails, the
+  error says why in plain words (drive gone, drive full, or the card / USB link dropped) and suggests building to a
+  folder on the computer and copying the folders to the card with a card reader.
+
+## 0.27
+- **Hi-hats open smoothly.** Neighbouring pedal positions now overlap and the module fades between them
+  (equal-power), like the factory hats: the most open blends 4 steps, the ones in between 6 each way, closed
+  stays crisp. Before, SmartKit wrote no overlap, so the sound jumped from one opening to the next as the pedal
+  moved. New setting **Hi-hat blend between openings** (Kit settings → Instruments on the card, advanced):
+  6 = factory, 0 = the old hard switch, bigger = smoother. Rebuild a kit to get it.
+
+## 0.26
+- **Mono PA kit** tick box (Kit settings → Sound): every sound summed to mono and all pads centred, for a mono PA
+  or one speaker. Half the memory per sample, so more velocity layers and round robins fit. Untick it to get your
+  earlier stereo settings back.
+- **Mono samples now reach full level.** The level was worked out from the stereo recording before left and right
+  were summed, so wide sounds in mono (cymbals, hi-hats) ended up 3–10 dB below full level. The balance between
+  the drums is unchanged.
+
+## 0.25
+- **The plugin window can stay open on step 2.** The small SmartKit box next to the plugin window has
+  "Kit chosen – keep the plugin window open": SmartKit reads the kit and lists the sounds while the window stays
+  open, so you can click its drums to check each sound and pad. Closing it later only checks whether the kit
+  changed (then: press Find sounds). Not for plugins that play no sound while their window is open (Steven Slate
+  Drums 5 in the second player).
+- "Open / Close plugin window" button on step 2 too.
+
+## 0.24
+- **Sounds & pads: hi-hats in playing order** – bow tight, closed, open 1 … 5, bell, then edge closed, open 1 … 5,
+  then pedal chick and foot splash (before: by MIDI note, which mixed them up).
+- A faint line between instruments in the sounds list.
+
 ## 0.23
 - **Simple | Advanced switch in the header**, next to File / View / Help, on every step (the View menu still
   has it too). The chosen one is lit in the accent colour.

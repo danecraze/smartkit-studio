@@ -79,7 +79,7 @@ def test_mix_levels_on_pads(converter_library, tmp_path):
     lv = {pid: d[6] for pid, (ia, ib, d) in kit['pads'].items() if ia != 0xFFFF}
     assert max(lv.values()) == 99
     assert lv['C1E'] < lv['S1H']
-    pk = {pid: max(h.peak for h in a.hits) for pid, a in pads.items()}
+    pk = {pid: a.out_peak for pid, a in pads.items()}      # peaks as written (mono sum)
     for pid in pk:                                                  # each pad turned down by its distance to the loudest
         want = 20 * np.log10(pk[pid] / max(pk.values()))
         got = levelcal.db_for_level(curve, lv[pid]) - levelcal.db_for_level(curve, 99)
@@ -305,14 +305,17 @@ def test_semi_auto_build(converter_library, tmp_path):
 
 
 def test_hihat_five_pedal_positions():
-    """Closed + 5 openings → closed + 4 spread-out openings (factory hats have 5 positions)."""
+    """Every opening by default; with the 5-position setting: closed + 4 spread-out openings (like factory hats)."""
     import types
     hits = [types.SimpleNamespace(vel=100, loud=-10, peak=0.5, a=np.zeros((10, 1), np.float32), sr=44100,
                                   side=0.0, key=None)]
     arts = [Artic('Hats Bow Closed', '', list(hits))] + [Artic(f'Hats Bow Open {i}', '', list(hits)) for i in range(1, 6)]
     for a in arts:
         a.role = 'hihat'
-    insts = SK.build_instruments(arts, {}, 127)
+    assert len(SK.build_instruments(arts, {}, 127)[0]['parts']) == 6      # 0.26 default: every opening kept
+    for a in arts:
+        a.dropped = False
+    insts = SK.build_instruments(arts, {}, 127, max_positions=5)
     hat = insts[0]
     assert len(hat['parts']) == 5
     names = [a.name for a, *_ in hat['parts']]
@@ -332,3 +335,69 @@ def test_stereo_position_modes():
     a = art(); assert SK.place_stereo([a], 'centre_pan') > 20          # …and the right goes on the pad pan
     m = art(); m.channels = 1
     assert SK.place_stereo([m], 'plugin') > 20 and SK.place_stereo([m], 'centre') == 0
+
+
+def test_hat_blend_factory_pattern():
+    assert SK.hat_fades(0, 16, 6) == (0, 4)          # most open
+    assert SK.hat_fades(17, 66, 6) == (6, 6)         # in between
+    assert SK.hat_fades(127, 127, 6) == (0, 0)       # closed
+    assert SK.hat_fades(0, 127, 6) == (0, 0)         # one position only
+    assert SK.hat_fades(17, 66, 0) == (0, 0)
+    z = SF.make_zone(0, 1, 127, pedal_lo=17, pedal_hi=66, fade_lo=6, fade_hi=6)
+    assert z[12] == 6 and z[13] == 6 and z[10] == 17 and z[11] == 66
+
+
+def test_hat_blend_written_to_instrument(tmp_path):
+    """A built hi-hat .sin carries the factory-style blend bytes (+12 / +13) on every zone."""
+    import types
+    sr = 44100
+    def hit(v, f):
+        t = np.arange(int(0.3 * sr)) / sr
+        a = (np.sin(2 * np.pi * f * t) * np.exp(-t * 12) * v / 127).astype(np.float32)[:, None]
+        return types.SimpleNamespace(vel=v, loud=20 * np.log10(v / 127) - 6, peak=float(np.abs(a).max()), a=a,
+                                     sr=sr, side=0.0, key=None)
+    arts = []
+    for name, f in [('Hats Bow Closed', 900), ('Hats Bow Open 1', 700), ('Hats Bow Open 2', 600),
+                    ('Hats Bow Open 3', 500)]:
+        a = Artic(name, '', [hit(v, f) for v in (40, 80, 120)]); a.role = 'hihat'; a.n_raw = 3; a.src_bytes = 1; arts.append(a)
+    SK.build_kit(arts, {'H1B': arts[0]}, opts(str(tmp_path / 'c')), log=lambda *a: None)
+    sins = glob.glob(str(tmp_path / 'c' / 'Instruments' / '**' / '*.sin'), recursive=True)
+    hats = [SF.read_sin(open(p, 'rb').read()) for p in sins]
+    hats = [h for h in hats if any(z[10] or z[11] != 127 for z in h['zones'])]
+    assert hats
+    got = sorted({(z[10], z[11], z[12], z[13]) for z in hats[0]['zones']})
+    assert (127, 127, 0, 0) in got                                  # closed: crisp
+    assert any(lo == 0 and (fl, fh) == (0, 4) for lo, hi, fl, fh in got)   # most open
+    assert any(lo > 0 and hi < 127 and (fl, fh) == (6, 6) for lo, hi, fl, fh in got)
+
+
+def test_memory_is_filled_when_every_sound_is_at_its_best():
+    """0.26: when every sound reached its type's best setting and memory is left, the planner keeps going:
+    longer tails, more velocity layers, then stereo for sounds recorded in stereo – instead of leaving it empty."""
+    import types
+    from plan import Artic, fit_budget, ROLE_LADDER
+    rng = np.random.default_rng(2)
+    sr = 44100
+
+    def art(name, dur, ch):
+        n = int(dur * sr); env = np.exp(-np.arange(n) / sr / (dur / 6.9)).astype(np.float32)
+        base = rng.standard_normal((n, ch)).astype(np.float32) * env[:, None]
+        hits = []
+        for v in range(1, 128, 2):
+            g = (v / 127) ** 2; k = rng.standard_normal(32); k /= np.linalg.norm(k)
+            a = base * g
+            hits.append(types.SimpleNamespace(vel=v, loud=20 * np.log10(g), peak=float(np.abs(a).max()), a=a, sr=sr,
+                                              side=0.0, key=k))
+        return Artic(name, '', hits)
+    kit = [art('kick', 0.6, 1), art('snare', 0.8, 1), art('crash 1 edge', 3.0, 2)]
+    kit[2].channels = 1; kit[2].stereo_fill = True                       # mono to save memory, recorded in stereo
+    top = sum(a.cost_as(len(ROLE_LADDER[a.role]) - 1, a.channels) for a in kit)
+    budget = int(top * 3)
+    used0, _ = fit_budget(kit, budget)                                  # old behaviour: stops at the ceilings
+    assert used0 <= top + 1
+    used, ok = fit_budget(kit, budget, fill=True)
+    assert ok and used > used0 * 1.5 and used <= budget
+    assert kit[2].channels == 2 and kit[2].filled_stereo                 # stereo where it was recorded in stereo
+    assert any(a.level >= len(ROLE_LADDER[a.role]) for a in kit)        # past the type's best rung
+    used2, _ = fit_budget(kit, budget)                                  # a new plan starts from mono again
+    assert kit[2].channels == 1 and used2 == used0

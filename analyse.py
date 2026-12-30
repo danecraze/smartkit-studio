@@ -1,4 +1,5 @@
 """Load renders, split long renders into hits, measure each hit."""
+import time
 import os, re, wave, glob
 import numpy as np
 
@@ -40,12 +41,50 @@ def read_wav(path):
     return a, sr
 
 
-def write_wav16(path, a, sr):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+def _write_problem(path, err):
+    """A plain explanation for a failed write (most often the SD card or the module's USB link dropped)."""
+    import shutil
+    drive = os.path.splitdrive(os.path.abspath(path))[0] or os.path.dirname(path)
+    root = drive + os.sep if drive.endswith(':') else drive
+    why = []
+    if not os.path.exists(root):
+        why.append(f'{root} is no longer there: the card or the module was disconnected')
+    else:
+        try:
+            free = shutil.disk_usage(root).free
+            if free < 50 * 1024 * 1024:
+                why.append(f'{root} is full ({free / 1048576:.0f} MB free)')
+        except OSError:
+            why.append(f'{root} stopped answering: the card or the module\'s USB connection dropped')
+    if not why:
+        why.append('Windows refused the file. This usually means the card or the module\'s USB connection '
+                   'dropped for a moment, or the card is locked / failing')
+    return (f'Could not write {path}\n({err})\n\nLikely cause: {why[0]}.\n\n'
+            'Tip: set \'Output folder or SD card\' (tab 3 · Kit settings) to a folder on the computer, then copy the Kits, '
+            'Instruments and Samples folders to the card with a card reader. Building straight onto the card through '
+            'the module\'s USB is slow, and the module can take the card back part way.')
+
+
+def write_wav16(path, a, sr, tries=4):
+    """Write a 16-bit WAV. Retries a few times (removable drives and the module's USB link sometimes refuse a write
+    for a moment), then raises an OSError that explains the likely cause."""
     x = np.clip(np.round(a * 32767), -32768, 32767).astype('<i2')
-    with wave.open(path, 'wb') as w:
-        w.setnchannels(a.shape[1]); w.setsampwidth(2); w.setframerate(sr)
-        w.writeframes(x.tobytes())
+    err = None
+    for k in range(tries):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with wave.open(path, 'wb') as w:
+                w.setnchannels(a.shape[1]); w.setsampwidth(2); w.setframerate(sr)
+                w.writeframes(x.tobytes())
+            return
+        except OSError as e:
+            err = e
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            time.sleep(0.5 * 2 ** k)
+    raise OSError(_write_problem(path, err))
 
 
 def envelope(a, sr, win_ms=5):
